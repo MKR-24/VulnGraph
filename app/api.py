@@ -8,6 +8,7 @@ Endpoints:
     GET  /findings/{id}       → single finding with LLM explanation
     GET  /graph               → attack path data as JSON for visualization
     POST /scan                → trigger full scan + load to Neo4j (background task)
+    GET  /scan/status         → outcome of the last scan
     POST /explain             → trigger LLM explanation generation (background task)
  
 Run with:
@@ -158,15 +159,24 @@ def get_sbom(
 
 # Background task functions
 
+# Outcome of the most recent POST /scan in this process
+last_scan = {"status": "never_run", "counts": {}, "errors": {}}
+
 def run_scan_task():
     """Run all scanners and load findings to Neo4j"""
+    global last_scan
+    last_scan = {"status": "running", "counts": {}, "errors": {}}
     try:
-        from scanner import scan_all
         from main import clear_and_load_data
-        clear_and_load_data()
-        print("[api] Background scan completed")
+        findings, errors = clear_and_load_data()
+        last_scan = {
+            "status": "incomplete" if errors else "completed",
+            "counts": {k: len(v) for k, v in findings.items()},
+            "errors": errors
+        }
     except Exception as e:
-        print(f"[api] Background scan failed: {e}")
+        last_scan = {"status": "failed", "counts": {}, "errors": {"scan": str(e)}}
+    print(f"[api] Background scan: {last_scan}")
     
 def run_explain_task():
     """Generate LLM explanations for all unexplained findings."""
@@ -408,8 +418,13 @@ def trigger_scan(background_task:BackgroundTasks):
     background_task.add_task(run_scan_task)
     return ScanResponse(
         status="accepted",
-        message="Scan started in background."
+        message="Scan started in background. See GET /scan/status for the outcome."
     )
+
+@app.get("/scan/status",tags=["Actions"])
+def scan_status():
+    """Outcome of the last scan. 'incomplete' means at least one scanner failed."""
+    return last_scan
 
 @app.post("/explain",response_model=ExplainResponse,status_code=202,tags=["Actions"])
 def trigger_explain(background_tasks: BackgroundTasks):
@@ -449,9 +464,9 @@ def clone_and_scan(repo_url: str):
         if result.returncode != 0:
             print(f"[api] Clone failed: {result.stderr}")
             return
-        from scanner import scan_all
-        findings = scan_all(target_dir=tmpdir)
-        print(f"[api] Scan complete: { {k: len(v) for k, v in findings.items()} }")
+        from scanner import run_scanners
+        findings, errors = run_scanners(target_dir=tmpdir)
+        print(f"[api] Scan done: { {k: len(v) for k, v in findings.items()} }, failed scanners: {errors}")
     
 @app.post("/scan/repo", tags=["Actions"], status_code=202)
 async def scan_repo(request: RepoScanRequest, background_tasks: BackgroundTasks):

@@ -13,6 +13,7 @@ generate_patch- use LLM to generate a code fix for finding
 get_finding_explanation - fetch existing LLM explanation from Neo4j
 """
 import os
+import re
 import json
 from pathlib import Path
 from typing import Optional
@@ -92,6 +93,37 @@ def search_knowledge_base(query:str,top_k: int=3)->ToolResult:
             metadata={"query":query}
         )
     
+def resolve_project_file(file_path: str, base: Path) -> Path:
+    """
+    Resolve file_path inside base. Callers of the API and MCP server control this value,
+    so anything outside base (absolute paths, '..', symlinks) or likely to hold credentials is refused.
+    """
+    base = base.resolve()
+    full_path = (base / file_path).resolve()
+    if not full_path.is_relative_to(base):
+        raise PermissionError("file_path is outside the project")
+    parts = [p.lower() for p in full_path.relative_to(base).parts]
+    if any(p == ".git" or p.startswith(".env") for p in parts) or full_path.suffix.lower() in {".pem", ".key", ".p12", ".pfx"}:
+        raise PermissionError("Refusing to read a file that may contain credentials")
+    if not full_path.is_file():
+        raise FileNotFoundError(f"File not found: {file_path}")
+    return full_path
+
+def read_lines(full_path: Path) -> list[str]:
+    """Read a text file. PowerShell writes UTF-16 with a BOM, so honour that."""
+    raw = full_path.read_bytes()
+    encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    return raw.decode(encoding, errors="replace").splitlines()
+
+def find_package_line(file_path: str, pkg_name: str) -> Optional[int]:
+    """Line where a dependency is declared. Trivy reports the package but not the line."""
+    pattern = re.compile(rf"(?<![\w.-]){re.escape(pkg_name)}(?![\w-])", re.IGNORECASE)
+    try:
+        lines = read_lines(resolve_project_file(file_path, BASE_DIR))
+    except OSError:
+        return None
+    return next((i for i, line in enumerate(lines, start=1) if pattern.search(line)), None)
+
 def get_file_context(
     file_path: str,
     line_number: int,
@@ -113,19 +145,7 @@ def get_file_context(
     """
     try:
         base=Path(target_dir) if target_dir else BASE_DIR
-        full_path=base/file_path
-
-        if not full_path.exists():
-            full_path=Path(file_path)
-            if not full_path.exists():
-                return ToolResult(
-                tool_name="get_file_context",
-                status="error",
-                error=f"File not found: {file_path}",
-                metadata={"file_path":file_path,"line_number":line_number}
-            )
-        with open(full_path,"r",encoding="utf-8",errors="replace") as f:
-            lines=f.readlines()
+        lines=read_lines(resolve_project_file(file_path, base))
 
         total_lines=len(lines)
         start=max(0,line_number-context_lines-1)
@@ -180,7 +200,9 @@ def query_attack_graph(finding_id:str)-> ToolResult:
                                 coalesce(n.source,'unknown') AS source,
                                 coalesce(n.text,n.title,'') AS description,
                                 n.explanation AS existing_explanation,
-                                n.cwe AS cwe
+                                n.cwe AS cwe,
+                                n.pkg_name AS pkg_name,
+                                [l IN coalesce(r.lines, []) WHERE l > 0] AS lines
                             """, fid=finding_id)
             rows=[dict(r) for r in res]
             driver.close()
@@ -205,7 +227,8 @@ def query_attack_graph(finding_id:str)-> ToolResult:
 
         lines.append(f"\n Affected files ({len(rows)})")
         for row in rows:
-            lines.append(f" -{row['file_path']} [{row['relationship']}]")
+            at = f" line {', '.join(map(str, row['lines']))}" if row["lines"] else ""
+            lines.append(f" -{row['file_path']}{at} [{row['relationship']}]")
 
         return ToolResult(
             tool_name="query_attack_graph",
@@ -214,6 +237,7 @@ def query_attack_graph(finding_id:str)-> ToolResult:
             metadata={
                 "finding_id": finding_id,
                 "affected_files": [r["file_path"] for r in rows],
+                "locations": [{"file_path": r["file_path"], "lines": r["lines"], "pkg_name": r["pkg_name"]} for r in rows],
                 "severity": rows[0]["severity"],
                 "source": rows[0]["source"],
                 "node_type": rows[0]["node_type"],

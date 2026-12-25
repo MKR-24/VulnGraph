@@ -232,7 +232,7 @@ class NormalizedFinding(BaseModel):
     @field_validator("file_path")
     @classmethod
     def normalize_path(cls, v: str) -> str:
-        return v.replace("\\", "/").strip().lstrip("./")
+        return v.replace("\\", "/").strip().removeprefix("./")
  
     @field_validator("finding_id")
     @classmethod

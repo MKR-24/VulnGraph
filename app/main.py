@@ -169,95 +169,113 @@ def normalize_path(raw_path: str) -> str:
     base_str = str(BASE_DIR).replace("\\", "/") + "/"
     if path_str.startswith(base_str):
         path_str = path_str[len(base_str):]
-    path_str = path_str.lstrip("./")
+    path_str = path_str.removeprefix("./")
     return path_str if path_str else ""
 
 # Loading Data
 
 def clear_and_load_data():
-    from scanner import scan_all
-    driver = get_driver()
-    with driver.session() as session:
-        session.run("MATCH (n) DETACH DELETE n")
-    
-    findings = scan_all()
-    with driver.session() as session:
-        for root, _, files in os.walk(BASE_DIR):
-            if any(x in root for x in [".git", "node_modules", ".venv","tools","__pycache__","tmp","data"]):
-                continue
-            for file in files:
-                path=normalize_path(os.path.join(root, file))
-                if path:
-                    session.run("MERGE (f:File {path: $path})", path=path)
-        
-        #Gitleaks
-        git_valid, git_failed= parse_gitleaks_findings(findings["gitleaks"])
-        for finding in git_valid:
-            file_path=normalize_path(finding.file_path)
-            if not file_path:
-                continue
-            session.run("""
-                MATCH (f:File {path: $file_path}) 
-                MERGE (s:Secret {rule: $rule, source: 'gitleaks'})
-                ON CREATE SET s.line = $line
-                MERGE (f)-[:CONTAINS]->(s)           
-            """, file_path=file_path, rule=finding.finding_id, line=finding.line_number or 0)
+    """
+    Scan, then replace the graph contents for every scanner that succeeded.
+    Findings of a failed scanner are left as they were. Returns (findings, errors).
+    """
+    from scanner import run_scanners, ScannerError
+    findings, errors = run_scanners()
+    if not findings:
+        raise ScannerError("All scanners failed, existing data kept. " +
+                           "; ".join(f"{k}: {v}" for k, v in errors.items()))
+    # One transaction: if loading fails halfway, the previous graph is restored
+    with get_driver().session() as session:
+        session.execute_write(_load_findings, findings)
+    return findings, errors
 
-        #BANDIT
-        bandit_valid,bandit_failed=parse_bandit_findings(findings["bandit"])
+def _load_findings(tx, findings):
+    from scanner import is_excluded
+    sources = list(findings)
+    # Drop old edges but keep the nodes for now, so findings that are still present keep their explanation
+    tx.run("MATCH (:File)-[r]->(n) WHERE n.source IN $sources DELETE r", sources=sources).consume()
 
-        for finding in bandit_valid:
-            file_path = normalize_path(finding.file_path)
-            if not file_path or ".." in file_path:
-                continue
-            session.run(""" 
-                MATCH (f:File {path: $file_path})
-                MERGE (v:Vulnerability {id: $issue_id,  source: 'bandit'})
-                ON CREATE SET v.severity = $severity, v.text = $text, v.confidence = $confidence,v.cwe=$cwe
-                ON MATCH SET v.severity = $severity        
-                MERGE (f)-[:HAS_VULNERABILITY]->(v)
-            """, 
-                file_path=file_path,
-                issue_id= finding.finding_id,
-                severity=finding.severity.value,
-                text=finding.text,
-                confidence=finding.confidence or "UNDEFINED",
-                cwe=finding.cwe or ""
-            )
-     
-        #TRIVY
-        trivy_valid,trivy_failed=parse_trivy_results(findings["trivy"])
-        for finding in trivy_valid:
-            target_path = normalize_path(finding.file_path)
-            if not target_path or any(x in target_path for x in [".git", ".venv","tools"]):
-                continue
-            session.run("MERGE (f:File {path: $path})", path=target_path)
-            session.run(""" 
-                    MATCH (f:File {path: $file_path})
-                    MERGE (v:Vulnerability {id: $vuln_id, source: 'trivy'})
-                    ON CREATE SET v.severity = $severity, v.title = $title,v.pkg_name=$pkg_name,v.fixed_version=$fixed_version
-                    ON MATCH SET v.severity = $severity
-                    MERGE (f)-[:HAS_VULNERABILITY]->(v)
-                """, 
-                    file_path=target_path,
-                    vuln_id=finding.finding_id,
-                    severity=finding.severity.value,
-                    title=finding.title or "",
-                    pkg_name=finding.pkg_name or "",
-                    fixed_version=finding.fixed_version or ""
-                )
-        trivy_secrets = [f for f in trivy_valid if not f.finding_id.startswith("CVE-")]
-        for finding in trivy_secrets:
-            target_path=normalize_path(finding.file_path)
-            if not target_path:
-                continue
-            session.run("""
-                MATCH (f: File {path: $path})
-                MERGE (s:Secret {rule: $rule_id, source: 'trivy'})
-                ON CREATE SET s.match= $match
-                MERGE (f)-[:CONTAINS]->(s)
-            """, path=target_path,rule_id=finding.finding_id,match=finding.text[:100])
-    return findings
+    paths = []
+    for root, dirs, files in os.walk(BASE_DIR):
+        rel_root = normalize_path(root + "/")
+        dirs[:] = [d for d in dirs if not is_excluded(f"{rel_root}{d}/")]
+        paths += [rel_root + file for file in files]
+    tx.run("UNWIND $paths AS path MERGE (:File {path: path})", paths=paths).consume()
+
+    #Gitleaks
+    git_valid, git_failed= parse_gitleaks_findings(findings.get("gitleaks", []))
+    for finding in git_valid:
+        file_path=normalize_path(finding.file_path)
+        if not file_path or is_excluded(file_path):
+            continue
+        tx.run("""
+            MERGE (f:File {path: $file_path})
+            MERGE (s:Secret {rule: $rule, source: 'gitleaks'})
+            SET s.line = $line
+            MERGE (f)-[r:CONTAINS]->(s)
+            SET r.lines = coalesce(r.lines, []) + $line
+        """, file_path=file_path, rule=finding.finding_id, line=finding.line_number or 0).consume()
+
+    #BANDIT
+    bandit_valid,bandit_failed=parse_bandit_findings(findings.get("bandit", []))
+    for finding in bandit_valid:
+        file_path = normalize_path(finding.file_path)
+        if not file_path or ".." in file_path or is_excluded(file_path):
+            continue
+        # Nodes are shared per rule, so the line numbers belong on the edge to each file
+        tx.run("""
+            MERGE (f:File {path: $file_path})
+            MERGE (v:Vulnerability {id: $issue_id,  source: 'bandit'})
+            SET v.severity = $severity, v.text = $text, v.confidence = $confidence,v.cwe=$cwe
+            MERGE (f)-[r:HAS_VULNERABILITY]->(v)
+            SET r.lines = coalesce(r.lines, []) + $line
+        """,
+            file_path=file_path,
+            issue_id= finding.finding_id,
+            severity=finding.severity.value,
+            text=finding.text,
+            confidence=finding.confidence or "UNDEFINED",
+            cwe=finding.cwe or "",
+            line=finding.line_number or 0
+        ).consume()
+
+    #TRIVY
+    trivy_valid,trivy_failed=parse_trivy_results(findings.get("trivy", []))
+    for finding in trivy_valid:
+        target_path = normalize_path(finding.file_path)
+        if not target_path or is_excluded(target_path):
+            continue
+        tx.run("""
+            MERGE (f:File {path: $file_path})
+            MERGE (v:Vulnerability {id: $vuln_id, source: 'trivy'})
+            SET v.severity = $severity, v.title = $title,v.pkg_name=$pkg_name,v.fixed_version=$fixed_version
+            MERGE (f)-[:HAS_VULNERABILITY]->(v)
+        """,
+            file_path=target_path,
+            vuln_id=finding.finding_id,
+            severity=finding.severity.value,
+            title=finding.title or "",
+            pkg_name=finding.pkg_name or "",
+            fixed_version=finding.fixed_version or ""
+        ).consume()
+    trivy_secrets = [f for f in trivy_valid if not f.finding_id.startswith("CVE-")]
+    for finding in trivy_secrets:
+        target_path=normalize_path(finding.file_path)
+        if not target_path or is_excluded(target_path):
+            continue
+        tx.run("""
+            MERGE (f: File {path: $path})
+            MERGE (s:Secret {rule: $rule_id, source: 'trivy'})
+            SET s.match= $match
+            MERGE (f)-[:CONTAINS]->(s)
+        """, path=target_path,rule_id=finding.finding_id,match=finding.text[:100]).consume()
+
+    # Whatever was not re-linked above is gone from the codebase
+    tx.run("""
+        MATCH (n) WHERE (n:Vulnerability OR n:Secret) AND n.source IN $sources AND NOT (n)--()
+        DELETE n
+    """, sources=sources).consume()
+    tx.run("MATCH (f:File) WHERE NOT f.path IN $paths AND NOT (f)--() DELETE f", paths=paths).consume()
 
 #Statistics
 def get_stats():
@@ -469,11 +487,24 @@ def render_sidebar(stats, severity_breakdown):
             if not is_neo4j_available():
                 st.error("Neo4j is not running. Start Docker first: docker start vulngraph-neo4j")
             else:
-                with st.spinner("Running scanners..."):
-                    findings = clear_and_load_data()
+                try:
+                    with st.spinner("Running scanners..."):
+                        findings, errors = clear_and_load_data()
                     counts = {k: len(v) for k, v in findings.items()}
+                    st.session_state["scan_result"] = (counts, errors)
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Scan failed: {e}")
+
+        # Kept in session state because st.rerun() clears anything drawn before it
+        if "scan_result" in st.session_state:
+            counts, errors = st.session_state.pop("scan_result")
+            if errors:
+                st.warning(f"Incomplete scan — {counts}. Previous findings were kept for: {', '.join(errors)}")
+                for name, err in errors.items():
+                    st.error(f"{name}: {err}")
+            else:
                 st.success(f"Done — {counts}")
-                st.rerun()
 
         if st.button("Refresh View", use_container_width=True):
             st.rerun()
