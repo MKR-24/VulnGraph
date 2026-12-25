@@ -11,12 +11,10 @@ pinned: false
 
 **AI-powered Application Security Posture Management (ASPM) platform.** Scans codebases for vulnerabilities and secrets, models attack paths as a graph, and generates LLM-powered explanations and code patches.
 
-> ⚠️ **For full functionality, run locally.** The deployed demo runs in static mode — scans, LLM explanations, and agent patches require a local environment with Neo4j and Ollama.
+> ⚠️ **The live demo is read-only.** It shows real scanner results for a small, made-up vulnerable project. Scans, LLM explanations, and agent patches need a local installation with Neo4j and Ollama.
 
 **Live Demo**
-- Dashboard: https://huggingface.co/spaces/MKR-24/VulnGraph
-- API: https://vulngraph-api.onrender.com
-- API Docs: https://vulngraph-api.onrender.com/docs
+- Dashboard: hosted on Streamlit Community Cloud (link to be added after the first deployment)
 
 ---
 
@@ -109,8 +107,8 @@ cp .env.example .env
 `.env`:
 ```
 NEO4J_URI=bolt://localhost:7687
-NEO4J_USER=PLACEHOLDER
-NEO4J_PASSWORD=PLACEHOLDER
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=vulngraph123
 OLLAMA_URL=http://localhost:11434
 OLLAMA_MODEL=llama3.2:3b
 ```
@@ -129,7 +127,8 @@ python rag.py
 streamlit run app/main.py
 
 # API (separate terminal)
-uvicorn app.api:app --reload --port 8000
+cd app
+uvicorn api:app --reload --port 8000
 ```
 
 ---
@@ -138,7 +137,7 @@ uvicorn app.api:app --reload --port 8000
 
 ### Scan your own codebase
 
-Click **Run Full Scan** in the dashboard, or:
+Click **Run full scan** in the dashboard, or:
 
 ```bash
 cd app
@@ -155,12 +154,12 @@ results = scan_all(target_dir="/path/to/repo")  # raises ScannerError if a scann
 ### Scan via API (Git URL)
 
 ```bash
-curl -X POST https://vulngraph-api.onrender.com/scan/repo \
+curl -X POST http://localhost:8000/scan/repo \
   -H "Content-Type: application/json" \
   -d '{"repo_url": "https://github.com/anxolerd/dvpwa"}'
 ```
 
-> Note: The `/scan/repo` endpoint clones and scans the repo but does not store results in Neo4j on the deployed version. For full pipeline including LLM explanations and graph visualization, run locally.
+> Note: `/scan/repo` accepts only `https://github.com/owner/repo` URLs, up to 200 MB and 2 minutes to clone. It reports the number of findings per scanner in `GET /scan/status` and does not store them in Neo4j.
 
 ### Generate LLM explanations
 
@@ -194,6 +193,45 @@ Add to `%APPDATA%\Claude\claude_desktop_config.json`:
 ```
 
 Available tools: `query_attack_graph`, `search_knowledge_base`, `get_file_context`, `generate_patch`, `get_finding_explanation`
+
+---
+
+## Public Demo
+
+The dashboard runs on [Streamlit Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud) from `main`, with entrypoint `app/main.py`. It installs only `app/requirements.txt` and needs no secrets: without `NEO4J_URI` the dashboard starts in read-only demo mode and shows `app/demo_data.json`. New commits on `main` are deployed automatically.
+
+To replace the hand-written example texts with real output from your own model:
+
+```bash
+ollama pull llama3.2:3b
+python app/demo.py --llm
+```
+
+Read the result, then commit `app/demo_data.json`. Each text is labelled with the model that wrote it. `python app/demo.py` scans the sample project again and restores the hand-written texts.
+
+---
+
+## API Access
+
+The API is not hosted publicly. If you deploy it, it protects itself:
+
+| Caller | Read endpoints | Actions (`/scan`, `/scan/status`, `/scan/repo`, `/explain`, `/agent/fix`, `/sbom`) |
+|--------|----------------|---------|
+| Same machine, no key configured | Live data | Allowed |
+| Correct `X-API-Key` header | Live data | Allowed |
+| Anyone else | Sample data | Refused |
+
+A public server without a key is locked, not open. The `X-VulnGraph-Data` response header says whether data is `live` or `sample`. Scans run one at a time and are limited per hour.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `VULNGRAPH_API_KEY` | not set | API: key that unlocks live data and actions. Create one with `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
+| `VULNGRAPH_ALLOWED_ORIGINS` | local dashboard | API: comma-separated websites whose pages may call the API |
+| `VULNGRAPH_SCANS_PER_HOUR` | `6` | API: scan limit |
+| `VULNGRAPH_MAX_CLONE_MB` | `200` | API: largest repository `/scan/repo` will clone |
+| `VULNGRAPH_DEMO` | on, unless `NEO4J_URI` is set | Dashboard: show only sample data and disable scans and patches |
+
+Behind a reverse proxy of your own, always set `VULNGRAPH_API_KEY`.
 
 ---
 
@@ -264,7 +302,7 @@ Model comparison results:
 | Agent | Deterministic 5-step pipeline |
 | MCP | Model Context Protocol (Anthropic) |
 | CI/CD | GitHub Actions |
-| Deployment | Render, Hugging Face Spaces |
+| Deployment | Streamlit Community Cloud |
 
 ---
 
@@ -273,7 +311,7 @@ Model comparison results:
 ```
 VulnGraph/
 ├── app/
-│   ├── main.py          # Streamlit dashboard
+│   ├── main.py          # Streamlit dashboard: findings page and navigation
 │   ├── api.py           # FastAPI backend
 │   ├── scanner.py       # Gitleaks + Trivy + Bandit pipeline
 │   ├── llm.py           # LLM explanation generation
@@ -283,8 +321,11 @@ VulnGraph/
 │   ├── agent.py         # Deterministic agentic pipeline
 │   ├── tools.py         # Agent tool implementations
 │   ├── mcp_server.py    # MCP server
-│   └── pages/
-│       └── 2_📊_Eval_Dashboard.py
+│   ├── ui.py            # Dashboard styles and wording
+│   ├── graph_view.py    # Attack graph component
+│   └── app_pages/
+│       └── dashboard.py # Explanation quality page
+├── .streamlit/config.toml  # Dashboard theme
 ├── .github/workflows/
 │   ├── scan.yml         # Security scan CI
 │   └── eval.yml         # LLM eval CI

@@ -12,7 +12,8 @@ ENV NEO4J_USER=neo4j
 ENV NEO4J_PASSWORD=vulngraph123
 ENV OLLAMA_URL=http://localhost:11434
 ENV OLLAMA_MODEL=llama3.2:3b
-ENV DISABLE_RAG=true
+# Public Space: sample data only, no scans, explanations or patches
+ENV VULNGRAPH_DEMO=true
 
 EXPOSE 7860
 

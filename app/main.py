@@ -1,12 +1,8 @@
 import streamlit as st
 from neo4j import GraphDatabase
-from pyvis.network import Network
 import os
-import time
 from dotenv import load_dotenv
 from pathlib import Path
-import json
-import html
 
 load_dotenv()
 
@@ -20,144 +16,21 @@ from schemas import(
     parse_trivy_results,
     parse_gitleaks_findings
 )
-DEMO_DATA_PATH = BASE_DIR / "app" / "demo_data.json"
-def load_demo_data() -> dict:
-    """Load static demo data when Neo4j is unavailable."""
-    try:
-        with open(DEMO_DATA_PATH, "r") as f:
-            return json.load(f)
-    except Exception:
-        return {"findings": [], "stats": {}, "source": "static_demo"}
+import sample_data
+import ui
+from graph_view import attack_graph
+from sample_data import DEMO_MODE
 
 def is_neo4j_available() -> bool:
-    """Check if Neo4j is reachable."""
+    """Check if Neo4j is reachable. Never the case in demo mode, so every view falls back to sample data."""
+    if DEMO_MODE:
+        return False
     try:
         with get_driver().session() as session:
             session.run("RETURN 1")
         return True
     except Exception:
         return False
-#Streamlit Page Configuration
-st.set_page_config(
-    page_title="VulnGraph",
-    page_icon="🛡️",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
-
-#CSS
-st.markdown("""
-<style>
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Inter:wght@400;500;600&display=swap');
-
-html, body, [class*="css"] {
-    font-family: 'Inter', sans-serif;
-    background-color: #0d1117;
-    color: #c9d1d9;
-}
-.stApp { background: #0d1117; }
-#MainMenu {visibility: hidden;}
-footer {visibility: hidden;}
-
-
-[data-testid="stSidebar"] {
-    background: #010409;
-    border-right: 1px solid #21262d;
-}
-[data-testid="stSidebar"] * { color: #c9d1d9 !important; }
-:root { --accent: #4fc3a1; --accent-dim: #2a5c4e; }
-
-.stButton > button {
-    background: transparent;
-    color: var(--accent) !important;
-    border: 1px solid var(--accent);
-    border-radius: 4px;
-    font-family: 'Inter', sans-serif;
-    font-weight: 600;
-    font-size: 13px;
-    letter-spacing: 0;
-    padding: 8px 20px;
-    transition: background 0.15s ease;
-    text-transform: none;
-}
-.stButton > button:hover {
-    background: var(--accent-dim);
-    transform: none;
-    box-shadow: none;
-}
-
-[data-testid="stMetric"] {
-    background: #010409;
-    border: 1px solid #21262d;
-    border-radius: 6px;
-    padding: 14px;
-}
-[data-testid="stMetric"] label {
-    color: #8b949e !important;
-    font-size: 11px !important;
-    font-weight: 500;
-    text-transform: none;
-    letter-spacing: 0;
-}
-[data-testid="stMetric"] [data-testid="stMetricValue"] {
-    color: #e6edf3 !important;
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 26px !important;
-    font-weight: 600;
-}
-
-code {
-    font-family: 'JetBrains Mono',monospace;
-    background: #161b22;
-    color: var(--accent);
-    padding: 2px 6px;
-    border-radius: 3px;
-    font-size: 12px;
-}
-.sidebar-section {
-    font-size: 11px;
-    font-weight: 600;
-    color: #8b949e;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    margin: 20px 0 8px 0;
-}
-.app-title {
-    font-family: 'Inter', sans-serif;
-    font-size: 24px;
-    font-weight: 600;
-    color: #e6edf3;      
-    letter-spacing: -0.3px;
-}
-.app-subtitle {
-    font-size: 12px;
-    color: #8b949e;
-    margin-top: 2px;
-}
-.finding-card {
-    background: #010409;
-    border: 1px solid #21262d;
-    border-radius: 6px;
-    padding: 10px 12px;
-    margin-bottom: 6px;
-}     
-.graph-container {
-    border: 1px solid #21262d;
-    border-radius: 6px;
-    overflow: hidden;
-    background: #010409;
-}  
-[data-testid="stTabs"] [data-baseweb="tab-highlight"] {
-    background-color: var(--accent);
-}
-[data-testid="stTabs"] [data-baseweb="tab"] {
-    color: #8b949e;
-}
-[data-testid="stTabs"] [aria-selected="true"] {
-    color: #e6edf3 !important;
-}                    
-</style>
-""", unsafe_allow_html=True)
 
 #Connect to Neo4j
 @st.cache_resource
@@ -280,14 +153,7 @@ def _load_findings(tx, findings):
 #Statistics
 def get_stats():
     if not is_neo4j_available():
-        demo = load_demo_data()
-        s = demo.get("stats", {})
-        return {
-            "files": s.get("files", 0),
-            "vulns": s.get("vulns", 0),
-            "secrets": s.get("secrets", 0),
-            "high_critical": s.get("high_critical", 0)
-        }
+        return sample_data.get_stats()
     try:
         with get_driver().session() as session:
             row = session.run("""
@@ -303,435 +169,202 @@ def get_stats():
         pass
     return {"files": 0, "vulns": 0, "secrets": 0, "high_critical": 0}
 
-def get_severity_breakdown():
-    try:
-        with get_driver().session() as session:
-            return [(r["severity"], r["count"]) for r in session.run("""
-                MATCH (v:Vulnerability)
-                RETURN toUpper(v.severity) AS severity, count(v) AS count
-                ORDER BY count DESC
-            """)]
-    except Exception:
-        return []
-    
-def get_recent_findings(limit=10):
+def get_findings() -> list[dict]:
+    """
+    One row per file and finding. A finding in several files has several rows with the same node_id.
+    Raises if the graph can't be read, so that a failed query is never shown as a clean result.
+    """
     if not is_neo4j_available():
-        demo = load_demo_data()
-        findings = demo.get("findings", [])[:limit]
-        return [
-            {
-                "file": f.get("file", ""),
-                "type": f.get("type", ""),
-                "id": f.get("id", ""),
-                "severity": f.get("severity", "UNKNOWN"),
-                "source": f.get("source", "")
-            }
-            for f in findings
-        ]
-    try:
-        with get_driver().session() as session:
-            return [dict(r) for r in session.run("""
-                MATCH (f:File)-[]->(n)
-                WHERE n:Vulnerability OR n:Secret
-                RETURN f.path AS file,
-                    labels(n)[0] AS type,
-                    CASE WHEN n:Vulnerability THEN n.id ELSE n.rule END AS id,
-                    CASE WHEN n:Vulnerability THEN n.severity ELSE 'SECRET' END AS severity,
-                    n.source AS source
-                LIMIT $limit
-            """, limit=limit)]
-    except Exception:
-        return []
+        return sample_data.get_findings()
+    with get_driver().session() as session:
+        return [dict(r) for r in session.run("""
+            MATCH (f:File)-[r]->(n)
+            WHERE n:Vulnerability OR n:Secret
+            RETURN elementId(n) AS node_id,
+                f.path AS file,
+                labels(n)[0] AS type,
+                CASE WHEN n:Vulnerability THEN n.id ELSE n.rule END AS id,
+                CASE WHEN n:Vulnerability THEN toUpper(coalesce(n.severity, 'UNKNOWN')) ELSE 'SECRET' END AS severity,
+                coalesce(n.source, 'unknown') AS source,
+                coalesce(r.lines, []) AS lines,
+                coalesce(n.text, n.title, '') AS text,
+                n.cwe AS cwe,
+                n.explanation AS explanation,
+                n.why_dangerous AS why_dangerous,
+                n.fix AS fix,
+                n.llm_model AS llm_model
+        """)]
 
 @st.cache_data(ttl=10)
 def ollama_status():
     from llm import check_ollama_health
     return check_ollama_health()
 
-def get_explained_findings(limit = 5):
-    """Fetch nodes which have LLM explanations."""
-    if not is_neo4j_available():
-        demo = load_demo_data()
-        explained = [f for f in demo.get("findings", []) if f.get("explanation")][:limit]
-        return explained
-    try:
-        with get_driver().session() as session:
-            return [dict(r) for r in session.run("""
-                MATCH (n)
-                WHERE (n:Vulnerability OR n:Secret) AND n.explanation IS NOT NULL
-                RETURN labels(n)[0] AS type,
-                    CASE WHEN n:Vulnerability THEN n.id ELSE n.rule END AS id,
-                    CASE WHEN n:Vulnerability THEN n.severity ELSE 'SECRET' END AS severity,
-                    n.explanation AS explanation,
-                    n.why_dangerous AS why_dangerous,
-                    n.fix AS fix,
-                    n.cwe AS cwe
-                LIMIT $limit
-            """, limit=limit)]
-    except Exception:
-        return []
-#Creating the Graph
+# Actions, only offered on a local installation
 
-def generate_graph():
-    try:
-        with get_driver().session() as session:
-            result = list(session.run("MATCH (n)-[r]->(m) RETURN n, r, m"))
-            isolated =list(session.run("MATCH (n) WHERE NOT (n)--() RETURN n"))
-    except Exception:
-            return None
-    if not result and not isolated:
-        return None
-    
-    net = Network(height="650px", width="100%", directed=True, bgcolor="#0d1117", font_color="#c9d1d9")
-    net.toggle_physics(True)
-    net.set_options("""
-        {
-        "edges": {
-            "arrows": {"to": {"enabled": true, "scaleFactor": 1.5}},
-            "color": {"color": "#1e3a5f", "highlight": "#4a90d9"},
-            "width": 1.8,
-            "smooth": {"enabled": true, "type": "continuous"}
-        },
-        "nodes": {
-            "font": {"color": "#c9d1d9", "size": 13, "face": "monospace"},
-            "borderWidth": 2
-        },
-        "physics": {
-            "enabled": true,
-            "barnesHut": {"gravitationalConstant": -7000, "springLength": 200, "damping": 0.15}
-        },
-        "interaction": {"hover": true, "tooltipDelay": 100, "hideEdgesOnDrag": true}
-    }
-    """)
-    SEV_COLORS = {"CRITICAL": "#ff4444", "HIGH": "#ff8c00", "MEDIUM": "#ffd700", "LOW": "#4fc3a1"}
-    nodes_added = set()
-
-    def add_node(node):
-        nid = node.element_id
-        if nid in nodes_added:
-            return
-        label = list(node.labels)[0]
-        source= node.get("source", "")
-
-        if label == "File":
-            path= node.get("path", "")
-            short = path.split("/")[-1] or path
-            title = f" {path}"
-            display = f"{short}"
-            color = {"background": "#1a2744", "border": "#2d5a8e", "highlight": {"border": "#00c9ff"}}
-            size = 18
-
-        elif label == "Secret":
-            rule = node.get("rule", "?")
-            title = f"Secret | Rule: {rule} | Line: {node.get('line','?')} | Source: {source}"
-            display = f"{rule[:20]}"
-            color = {"background": "#3d1a1a", "border": "#e06c75", "highlight": {"border": "#ff4444"}}
-            size = 22
-
-        else:  # Vulnerability
-            vid = node.get("id", "?")
-            sev = (node.get("severity") or "UNKNOWN").upper()
-            sev_color = SEV_COLORS.get(sev, "#8b949e")
-            text = node.get("text") or node.get("title") or ""
-            explanation = node.get("explanation", "")
-            title = f"{vid} | {sev} | {source}"
-            if text:
-                title += f"\n{text[:120]}"
-            if explanation:
-                title += f"\n\n{explanation[:200]}"
-            display = f"{vid[:18]}"
-            color = {"background": "#2a1f0a", "border": sev_color, "highlight": {"border": sev_color}}
-            size = 26 if sev in ["CRITICAL", "HIGH"] else 20
-
-        net.add_node(nid, label=display, title=title, color=color, size=size)
-        nodes_added.add(nid)
-
-    for record in result:
-        add_node(record["n"])
-        add_node(record["m"])
-        r = record["r"]
-        net.add_edge(r.start_node.element_id, r.end_node.element_id, color="#1e3a5f", width=2, arrows="to")
-
-    for record in isolated:
-        add_node(record["n"])
-
-    os.makedirs("tmp", exist_ok=True)
-    path="tmp/vulngraph.html"
-    net.save_graph(path)
-
-    with open(path,"r", encoding="utf-8") as f:
-        html = f.read()
-
-    html = html.replace("<body>", "<body style='background:#0d1117;margin:0;padding:0;'>")
-    html = html.replace("background-color:#ffffff", "background-color:#0d1117")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(html)
-    with open(path, "r", encoding="utf-8") as f:
-        return f.read()
-
-#Sidebar
-def render_sidebar(stats, severity_breakdown):
-    with st.sidebar:
-        st.markdown("""
-        <div style='text-align:center;padding:8px 0 20px 0;'>
-            <div style='font-family:Inter,sans-serif;font-size:22px;font-weight:700;'>VulnGraph</div>
-            <div style='font-size:11px;color:#8b949e;letter-spacing:1px;margin-top:4px;'>
-                ASPM PLATFORM 
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
-
-        st.markdown('<div class="sidebar-section">Controls</div>', unsafe_allow_html=True)
-
-        if st.button("Run Full Scan", type="primary", use_container_width=True):
-            if not is_neo4j_available():
-                st.error("Neo4j is not running. Start Docker first: docker start vulngraph-neo4j")
-            else:
-                try:
-                    with st.spinner("Running scanners..."):
-                        findings, errors = clear_and_load_data()
-                    counts = {k: len(v) for k, v in findings.items()}
-                    st.session_state["scan_result"] = (counts, errors)
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Scan failed: {e}")
-
-        # Kept in session state because st.rerun() clears anything drawn before it
-        if "scan_result" in st.session_state:
-            counts, errors = st.session_state.pop("scan_result")
-            if errors:
-                st.warning(f"Incomplete scan — {counts}. Previous findings were kept for: {', '.join(errors)}")
-                for name, err in errors.items():
-                    st.error(f"{name}: {err}")
-            else:
-                st.success(f"Done — {counts}")
-
-        if st.button("Refresh View", use_container_width=True):
+def scan_button():
+    if st.button("Run full scan", type="primary", icon=":material/radar:"):
+        try:
+            with st.spinner("Running Gitleaks, Trivy and Bandit"):
+                findings, errors = clear_and_load_data()
+            st.session_state["scan_result"] = ({k: len(v) for k, v in findings.items()}, errors)
             st.rerun()
+        except Exception as e:
+            st.session_state["scan_error"] = str(e)
 
-        st.markdown('<div class="sidebar-section">Risk Summary</div>', unsafe_allow_html=True)
-        col_a, col_b = st.columns(2)
-        with col_a:
-            st.metric("Files", stats["files"])
-            st.metric("Secrets", stats["secrets"])
-        with col_b:
-            st.metric("Vulns", stats["vulns"])
-            st.metric("High/Crit", stats["high_critical"])
+def show_scan_result():
+    # Kept in session state because st.rerun() clears anything drawn before it
+    if "scan_error" in st.session_state:
+        st.error(f"Scan failed: {st.session_state.pop('scan_error')}")
+    if "scan_result" in st.session_state:
+        counts, errors = st.session_state.pop("scan_result")
+        summary = ", ".join(f"{ui.SCANNERS.get(k, k)} {n}" for k, n in counts.items())
+        if errors:
+            kept = ", ".join(ui.SCANNERS.get(k, k) for k in errors)
+            st.warning(f"The scan is incomplete. Results: {summary}. Earlier findings were kept for {kept}.")
+            for name, err in errors.items():
+                st.error(f"{ui.SCANNERS.get(name, name)}: {err}")
+        else:
+            st.success(f"Scan finished. Results: {summary}.")
 
-        if severity_breakdown:
-            st.markdown('<div class="sidebar-section">Severity Breakdown</div>', unsafe_allow_html=True)
-            SEV_COLORS = {"CRITICAL": "#ff4444", "HIGH": "#ff8c00", "MEDIUM": "#ffd700", "LOW": "#4fc3a1"}
-            for sev, count in severity_breakdown:
-                color = SEV_COLORS.get(sev.upper(), "#8b949e")
-                pct = min(count / max(stats["vulns"], 1) * 100, 100)
-                st.markdown(f"""
-                <div style='margin:6px 0;'>
-                    <div style='display:flex;justify-content:space-between;margin-bottom:3px;'>
-                        <span style='font-family:JetBrains Mono;font-size:11px;color:{color};'>{sev}</span>
-                        <span style='font-family:JetBrains Mono;font-size:11px;color:#8b949e;'>{count}</span>
-                    </div>
-                    <div style='background:#1e2d40;border-radius:3px;height:4px;'>
-                        <div style='width:{pct:.0f}%;background:{color};height:4px;border-radius:3px;'></div>
-                    </div>
-                </div>
-                """, unsafe_allow_html=True)
+def explain_button():
+    if not st.button("Explain findings", icon=":material/lightbulb:"):
+        return
+    from llm import explain_all_findings
+    progress = st.progress(0.0, "Starting")
+    results = explain_all_findings(lambda current, total, message: progress.progress(current / total, f"{message} ({current}/{total})"))
+    progress.empty()
+    st.session_state["explain_result"] = results
+    st.rerun()
 
-        st.markdown('<div class="sidebar-section">Legend</div>', unsafe_allow_html=True)
-        st.markdown("""
-        <div style='font-family:JetBrains Mono,monospace;font-size:11px;line-height:2;'>
-            <span style='color:#61afef;'>■</span> File node<br>
-            <span style='color:#e06c75;'>■</span> Secret / leaked key<br>
-            <span style='color:#ff8c00;'>■</span> Vulnerability<br>
-            <span style='color:#8b949e;'>──</span> Attack path edge
-        </div>
-        """, unsafe_allow_html=True)
+def show_explain_result():
+    if "explain_result" not in st.session_state:
+        return
+    results = st.session_state.pop("explain_result")
+    if results.get("error"):
+        st.error(results["error"])
+    elif results["failed"]:
+        st.warning(f"{ui.count(results['success'], 'finding')} explained, {results['failed']} failed.")
+    else:
+        st.success(f"{ui.count(results['success'], 'finding')} explained.")
 
-        st.markdown('<div class="sidebar-section">Stack</div>', unsafe_allow_html=True)
-        st.markdown("""
-        <div style='font-size:11px;color:#8b949e;line-height:1.8;font-family:JetBrains Mono;'>
-            Gitleaks · Trivy · Bandit<br>
-            Neo4j · Pyvis · Streamlit<br>
-            Llama 3.2 via Ollama
-        </div>
-        """, unsafe_allow_html=True)
+def patch_action(finding: dict):
+    """Let the agent draft a patch for the selected finding and keep the answer while it stays selected."""
+    patches = st.session_state.setdefault("patches", {})
+    if st.button("Draft a patch", icon=":material/build:"):
+        from agent import run_agent_for_finding
+        with st.spinner("Reading the code and drafting a patch"):
+            try:
+                patches[finding["node_id"]] = run_agent_for_finding(finding["id"], finding["file"])["final_answer"]
+            except Exception as e:
+                st.error(f"The patch agent failed: {e}")
+    if finding["node_id"] in patches:
+        st.text_area("Patch agent's answer", patches[finding["node_id"]], height=360)
 
-#MAIN Page
-def render_main(stats, recent_findings):
-    st.markdown("""
-    <div style='padding:4px 0 20px 0;'>
-        <div class='app-title' style='text-align:left;'>VulnGraph</div>
-        <div class='app-subtitle'>APPLICATION SECURITY POSTURE MANAGEMENT</div>
-    </div>
-    """, unsafe_allow_html=True)
+#Findings page
 
-    # Metrics row
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Files Scanned", stats["files"])
-    c2.metric("Vulnerabilities", stats["vulns"])
-    c3.metric("Secrets Found", stats["secrets"])
-    c4.metric("High / Critical", stats["high_critical"])
-    c5.metric("Total Findings", stats["vulns"] + stats["secrets"])
+MAX_GRAPH_FINDINGS = 60
 
-    st.markdown("<hr style='margin:8px 0 20px 0;'>", unsafe_allow_html=True)
+def pick_finding():
+    st.session_state["selected"] = st.session_state["graph"].picked
 
-    graph_col, detail_col = st.columns([3, 1])
+def severity_filter(findings: list[dict]) -> list[dict]:
+    nodes = {f["node_id"]: f["severity"] for f in findings}
+    present = [s for s in ui.SEVERITIES if s in nodes.values()]
+    marks = {"CRITICAL": ":red[●]", "HIGH": ":orange[●]", "SECRET": ":violet[◆]", "MEDIUM": ":yellow[●]", "LOW": ":green[●]"}
+    chosen = st.pills(
+        "Show only", present, selection_mode="multi", key="severities",
+        format_func=lambda s: f"{marks[s]} {ui.SEVERITY_LABELS[s]} {list(nodes.values()).count(s)}")
+    return [f for f in findings if f["severity"] in chosen] if chosen else findings
 
+def most_urgent(findings: list[dict], limit: int) -> list[dict]:
+    keep = list(dict.fromkeys(f["node_id"] for f in sorted(findings, key=ui.severity_rank)))[:limit]
+    return [f for f in findings if f["node_id"] in keep]
+
+def render_findings(live: bool):
+    try:
+        stats, findings = get_stats(), get_findings()
+    except Exception as e:
+        st.error(f"The findings could not be read from Neo4j: {e}")
+        return
+
+    if not live:
+        label = "Read-only demo" if DEMO_MODE else "Neo4j is not reachable"
+        hint = "" if DEMO_MODE else " Start it with <code>docker compose up -d</code> to see your own scans."
+        st.html(f'<p class="vg-notice"><b>{label}</b><span>A small made-up web shop, scanned with the real tools.{hint}</span></p>')
+
+    st.title(ui.headline(stats), anchor=False)
+    st.html(f'<p class="vg-lede">{ui.count(stats["files"], "file")} scanned with Gitleaks, Bandit and Trivy. '
+            "Each line links a file to a problem found in it. Pick a finding to see what it means and how to fix it.</p>")
+
+    if live:
+        with st.container(horizontal=True, vertical_alignment="center"):
+            scan_button()
+            if ollama_status():
+                explain_button()
+            if st.button("Refresh", icon=":material/refresh:"):
+                st.rerun()
+            if not ollama_status():
+                st.caption("Ollama is not running, so findings can't be explained. Start it with `ollama serve`.")
+        show_scan_result()
+        show_explain_result()
+
+    if not findings:
+        st.info("Nothing to show yet. Run a full scan to fill the graph." if not stats["files"]
+                else "The last scan found nothing in these files.")
+        return
+
+    shown = severity_filter(findings)
+    total = len({f["node_id"] for f in shown})
+    if total > MAX_GRAPH_FINDINGS and not st.toggle(f"Show all {total} findings, not only the {MAX_GRAPH_FINDINGS} most severe"):
+        shown = most_urgent(shown, MAX_GRAPH_FINDINGS)
+
+    ids = [f["node_id"] for f in sorted(shown, key=lambda f: (ui.severity_rank(f), not f["explanation"]))]
+    if st.session_state.get("selected") not in ids:
+        st.session_state["selected"] = ids[0]
+    selected = st.session_state["selected"]
+    rows = [f for f in findings if f["node_id"] == selected]
+
+    detail_col, graph_col = st.columns([5, 10], gap="medium")
+    with detail_col, st.container(border=True, key="finding_detail"):
+        ui.finding_detail(rows)
+        if not rows[0]["explanation"]:
+            st.caption("No explanation yet. Use Explain findings to write one." if live
+                       else "The demo has no explanation for this finding.")
+        if live:
+            patch_action(rows[0])
+        elif rows[0].get("patch"):
+            ui.saved_patch(rows[0]["patch"])
     with graph_col:
-        st.markdown(
-        '<div class="sidebar-section">Attack Path Graph</div>'
-        , unsafe_allow_html=True)
-        html_content = generate_graph() if is_neo4j_available() else None
-        if html_content:
-            st.markdown('<div class="graph-container">', unsafe_allow_html=True)
-            st.components.v1.html(html_content, height=660, scrolling=False)
-            st.markdown('</div>', unsafe_allow_html=True)
-        else:
-            st.markdown("""
-            <div style='height:400px;display:flex;align-items:center;justify-content:center;
-                        border:1px dashed #1e2d40;border-radius:10px;color:#8b949e;
-                        font-family:JetBrains Mono;font-size:13px;'>
-                No data — run a scan to populate the graph
-            </div>
-            """, unsafe_allow_html=True)
+        attack_graph(shown, selected, key="graph", on_pick=pick_finding)
 
-    with detail_col:
-        st.markdown('<div class="sidebar-section">Recent Findings</div>'
-        , unsafe_allow_html=True)
+def render_how_it_works():
+    st.header("How VulnGraph works", anchor=False)
+    st.html("""
+    <ol class="vg-steps">
+      <li><h3>Scan</h3><p>Gitleaks looks for secrets, Bandit checks the Python code and Trivy checks the dependencies.</p></li>
+      <li><h3>Connect</h3><p>Findings are stored in a Neo4j graph and linked to the files they were found in.</p></li>
+      <li><h3>Explain</h3><p>A Llama 3.2 model running locally explains each finding, using CWE, OWASP and Bandit references.</p></li>
+      <li><h3>Patch</h3><p>An agent reads the code around the flagged line and drafts a fix for a person to review.</p></li>
+    </ol>""")
+    st.markdown("Scans, explanations and patches run only on a local installation. "
+                "[Read the setup guide on GitHub](https://github.com/MKR-24/Vulngraph)")
 
-        SEV_COLORS = {
-            "CRITICAL": "#ff4444", "HIGH": "#ff8c00", "MEDIUM": "#ffd700",
-            "LOW": "#4fc3a1", "SECRET": "#c678dd", "UNDEFINED": "#8b949e", "UNKNOWN": "#8b949e"
-        }
-
-        if recent_findings:
-            for f in recent_findings:
-                sev = (f.get("severity") or "UNKNOWN").upper()
-                color = SEV_COLORS.get(sev, "#8b949e")
-                icon = "S" if f.get("type") == "Secret" else "V"
-                file_short = (f.get("file") or "").split("/")[-1] or "unknown"
-                vuln_id = (f.get("id") or "")[:24]
-                vuln_id=html.escape(vuln_id)
-                file_short=html.escape(file_short)
-                st.markdown(f"""
-                <div style='background:#0d1117;border:1px solid #1e2d40;border-left:3px solid {color};
-                            border-radius:6px;padding:10px 12px;margin-bottom:8px;'>
-                    <div style='font-family:JetBrains Mono;font-size:11px;color:{color};font-weight:700;margin-bottom:4px;'>
-                        {icon} {sev}
-                    </div>
-                    <div style='font-family:JetBrains Mono;font-size:10px;color:#c9d1d9;word-break:break-all;margin-bottom:3px;'>
-                        {vuln_id}
-                    </div>
-                    <div style='font-size:10px;color:#8b949e;'>{file_short}</div>
-                </div>
-                """, unsafe_allow_html=True)
-        else:
-            st.markdown("""
-            <div style='font-size:12px;color:#8b949e;font-family:JetBrains Mono;
-                        padding:20px 0;text-align:center;'>No findings yet</div>
-            """, unsafe_allow_html=True)
-
-        # LLM Explanations panel
-        st.markdown("<hr style='margin:20px 0 16px 0;'>", unsafe_allow_html=True)
-        tab1, tab2 = st.tabs(["Patch Agent", "AI Explanations"])
-        with tab1:
-            finding_input = st.text_input("Finding ID", placeholder="e.g. B404")
-            if st.button("Generate Patch", use_container_width=True):
-                if finding_input:
-                    with st.spinner(f"Agent analyzing {finding_input}..."):
-                        from agent import run_agent_for_finding
-                        agent_result = run_agent_for_finding(finding_input)
-                        answer=agent_result['final_answer']
-                        display=answer[:2000] +("..." if len(answer) > 2000 else "")
-                        display=html.escape(display)
-                    st.text_area("Agent Output", value=answer, height=400, label_visibility="collapsed")
-        with tab2:
-            st.markdown('<div class="sidebar-section">AI Explanations</div>', unsafe_allow_html=True)
-            ollama_up = ollama_status()
-            if not ollama_up:
-                st.markdown("""
-                <div style='background:#1a1a0d;border:1px solid #3d3000;border-radius:6px;
-                            padding:10px 12px;font-size:11px;color:#ffd700;
-                            font-family:JetBrains Mono;line-height:1.8;'>
-                            Ollama not running<br>
-                    <span style='color:#8b949e;'>Start with: ollama serve</span>
-                </div>
-                """, unsafe_allow_html=True)
-            else:
-                st.markdown("""
-                <div style='background:#0a1f0a;border:1px solid #1a3d1a;border-radius:6px;
-                            padding:8px 12px;font-size:11px;color:#4fc3a1;
-                            font-family:JetBrains Mono;margin-bottom:10px;'>
-                    ✓ Ollama connected
-                </div>
-                """, unsafe_allow_html=True)
-
-                if st.button("Explain Findings", use_container_width=True):
-                    if not is_neo4j_available():
-                        st.error("Neo4j is not running. Start Docker first: docker start vulngraph-neo4j")
-                    else:
-                        from llm import explain_all_findings
-                        progress_bar = st.progress(0)
-                        status_text  = st.empty()
-
-                        def on_progress(current, total, message):
-                            progress_bar.progress(current / total)
-                            status_text.markdown(
-                                f"<div style='font-family:JetBrains Mono;font-size:10px;color:#8b949e;'>"
-                                f"{message} ({current}/{total})</div>",
-                                unsafe_allow_html=True
-                            )
-                    
-                        results= explain_all_findings(on_progress)
-                        progress_bar.progress(1.0)
-
-                        if results.get("error"):
-                            st.error(results["error"])
-                        else:
-                            st.markdown(f"""
-                            <div style='background:#0a1f0a;border:1px solid #1a3d1a;border-radius:6px;
-                                        padding:10px 12px;font-family:JetBrains Mono;font-size:11px;
-                                        color:#4fc3a1;line-height:1.8;margin-top:8px;'>
-                                ✓ {results['success']} explained<br>
-                                <span style='color:#ff8c00;'>✗ {results['failed']} failed</span>
-                            </div>
-                            """, unsafe_allow_html=True)
-                            time.sleep(1)
-                            st.rerun()
-    
-            # Show sample of existing explanations
-            explained = get_explained_findings()
-            if explained:
-                st.markdown('<div class="sidebar-section">Latest Explanations</div>'
-                , unsafe_allow_html=True)
-                for item in explained[:3]:
-                    sev = (item.get("severity") or "").upper()
-                    SEV_COLORS = {"CRITICAL":"#ff4444","HIGH":"#ff8c00","MEDIUM":"#ffd700","LOW":"#4fc3a1"}
-                    color = SEV_COLORS.get(sev, "#8b949e")
-                    explanation = html.escape(item.get('explanation', '—'))
-                    why_dangerous = html.escape(item.get('why_dangerous', '—'))
-                    fix = html.escape(item.get('fix', '—'))
-                    cwe = html.escape(item.get('cwe', 'N/A'))
-
-                    with st.expander(f"{item.get('id', item.get('rule', '?'))[:20]} — {sev}"):
-                        st.markdown(f"""
-                        <div style='font-family:JetBrains Mono;font-size:11px;line-height:1.8;'>
-                            <span style='color:#8b949e;'>WHAT</span><br>
-                            <span style='color:#c9d1d9;'>{explanation}</span><br><br>
-                            <span style='color:#8b949e;'>RISK</span><br>
-                            <span style='color:{color};'>{why_dangerous}</span><br><br>
-                            <span style='color:#8b949e;'>FIX</span><br>
-                            <span style='color:#4fc3a1;'>{fix}</span><br><br>
-                            <span style='color:#8b949e;'>CWE: {cwe}</span>
-                        </div>
-                        """, unsafe_allow_html=True)
+def findings_page():
+    live = is_neo4j_available()
+    render_findings(live)
+    if not live:
+        st.space("medium")
+        render_how_it_works()
 
 #Main Fn
 def main():
-    stats= get_stats()
-    severity = get_severity_breakdown() if is_neo4j_available() else []
-    render_sidebar(stats, severity)
-    render_main(stats, get_recent_findings())
+    st.set_page_config(page_title="VulnGraph", page_icon=":material/hub:", layout="wide")
+    st.logo(str(BASE_DIR / "app" / "assets" / "logo.svg"), size="large")
+    ui.apply_styles()
+    st.navigation([
+        st.Page(findings_page, title="Findings", icon=":material/hub:", default=True),
+        st.Page("app_pages/dashboard.py", title="Explanation quality", icon=":material/fact_check:", url_path="dashboard"),
+    ], position="top").run()
 
 main()
-
-        
