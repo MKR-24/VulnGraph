@@ -149,7 +149,7 @@ python scanner.py
 
 ```python
 from scanner import scan_all
-results = scan_all(target_dir="/path/to/repo")
+results = scan_all(target_dir="/path/to/repo")  # raises ScannerError if a scanner fails
 ```
 
 ### Scan via API (Git URL)
@@ -208,6 +208,7 @@ Available tools: `query_attack_graph`, `search_knowledge_base`, `get_file_contex
 | GET | `/graph` | Attack path graph as JSON |
 | GET | `/sbom` | SBOM in CycloneDX or SPDX format |
 | POST | `/scan` | Trigger full scan |
+| GET | `/scan/status` | Outcome of the last scan, including failed scanners |
 | POST | `/scan/repo` | Scan a public GitHub repo by URL |
 | POST | `/explain` | Generate LLM explanations |
 | POST | `/agent/fix` | Run agent to generate code patch |

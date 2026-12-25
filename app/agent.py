@@ -21,6 +21,7 @@ BASE_DIR = Path(__file__).parent.parent.resolve()
 
 from tools import(
     TOOL_REGISTRY,
+    find_package_line,
     ToolResult
 )
 
@@ -80,7 +81,13 @@ def _build_final_answer(finding_id, graph_result, kb_result,explanation_result, 
     if patch_result and patch_result.status == "success":
         parts.append(f"## Generated Patch\n{patch_result.data}\n")
     else:
-        parts.append("## Patch\nPatch generation failed or was skipped.\n")
+        if patch_result:
+            reason = f"Patch generation failed: {patch_result.error}"
+        elif file_result:
+            reason = f"No patch: {file_result.error}"
+        else:
+            reason = "No patch: the line of this finding is not known. Run a new scan if the graph is older than this version."
+        parts.append(f"## Patch\n{reason}\n")
 
     return "\n".join(parts)
 #Agent run
@@ -101,6 +108,24 @@ class Agent:
     def _log(self,msg:str,prefix:str=""):
         if self.verbose:
             print(f"{prefix}{msg}")
+
+    def _locate(self, file_path: Optional[str], locations: list) -> tuple[Optional[str], Optional[int]]:
+        """
+        Pick the file and line to patch. Returns (None, None) when the line is unknown:
+        showing the model an arbitrary part of the file only produces a made-up patch.
+        """
+        for loc in locations:
+            if file_path and loc["file_path"] != file_path.replace("\\", "/").removeprefix("./"):
+                continue
+            if loc["lines"]:
+                line = loc["lines"][0]
+            elif loc.get("pkg_name"):
+                line = find_package_line(loc["file_path"], loc["pkg_name"])
+            else:
+                line = None
+            if line and (BASE_DIR / loc["file_path"]).exists():
+                return loc["file_path"], line
+        return None, None
 
     def run(self, finding_id: str, file_path: Optional[str] = None) -> dict:
         start_time = datetime.now()
@@ -146,30 +171,15 @@ class Agent:
             "status": explanation_result.status,
             "observation": explanation_result.data[:200]
         })
-        # Step 4 — Get file context
-        # Extract file path from graph result if not provided
-        actual_file = file_path
-        if not actual_file and graph_result.status == "success":
-            files = graph_result.metadata.get("affected_files", [])
-            for f in files:
-                # Try the path as-is first
-                if (BASE_DIR / f).exists():
-                    actual_file = f
-                    self._log(f"Discovered file from graph: {actual_file}")
-                    break
-                # Try stripping leading path separators
-                stripped = f.lstrip("/\\")
-                if (BASE_DIR / stripped).exists():
-                    actual_file = stripped
-                    self._log(f"Discovered file from graph: {actual_file}")
-                    break
+        # Step 4 — Get file context around the line the scanner reported
+        actual_file, line_number = self._locate(file_path, graph_result.metadata.get("locations", []))
 
         file_result = None
-        if actual_file:
-            self._log(f"[Step 4/5] Getting file context for {actual_file}...")
+        if actual_file and line_number:
+            self._log(f"[Step 4/5] Getting file context for {actual_file}:{line_number}...")
             file_result = execute_tool("get_file_context", {
                 "file_path": actual_file,
-                "line_number": 1
+                "line_number": line_number
             })
             self._log(f"Status: {file_result.status}")
             self.observations.append({
@@ -179,7 +189,7 @@ class Agent:
             "observation": file_result.data[:200] if file_result.status== "success" else file_result.error
             })
         else:
-            self._log("[Step 4/5] No file path available — skipping file context")
+            self._log("[Step 4/5] No known location for this finding — skipping file context and patch")
 
         # Step 5 — Generate patch with all gathered context
         self._log("[Step 5/5] Generating patch...")
@@ -187,7 +197,7 @@ class Agent:
         if actual_file and file_result and file_result.status == "success":
             patch_result = execute_tool("generate_patch", {
                 "file_path": actual_file,
-                "line_number": graph_result.metadata.get("line_number", 1) or 1,
+                "line_number": line_number,
                 "finding_id": finding_id,
                 "code_context": file_result.data,
                 "vulnerability_description": graph_result.data,
