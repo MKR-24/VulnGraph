@@ -1,0 +1,32 @@
+[client]
+toolbarMode = "viewer"
+
+[theme]
+base = "dark"
+primaryColor = "#1f7a94"
+backgroundColor = "#10262e"
+secondaryBackgroundColor = "#18333d"
+textColor = "#e6f0f1"
+linkColor = "#7fd0e6"
+borderColor = "#2e4c58"
+codeTextColor = "#e6f0f1"
+codeBackgroundColor = "#0b1c22"
+dataframeHeaderBackgroundColor = "#18333d"
+
+font = "'Red Hat Text':https://fonts.googleapis.com/css2?family=Red+Hat+Text:wght@400;500;600&display=swap"
+headingFont = "'Red Hat Display':https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700;800&display=swap"
+codeFont = "'Red Hat Mono':https://fonts.googleapis.com/css2?family=Red+Hat+Mono:wght@400;500&display=swap"
+headingFontSizes = ["2.25rem", "1.5rem", "1.25rem", "1.0625rem", "1rem", "0.875rem"]
+headingFontWeights = [700, 700, 700, 600, 600, 600]
+
+baseRadius = "6px"
+showWidgetBorder = true
+
+# Severity: critical, high, medium, low. Violet marks secrets.
+redColor = "#ff6b61"
+orangeColor = "#f59a4a"
+yellowColor = "#f0d06a"
+greenColor = "#58b6a6"
+violetColor = "#c98bf2"
+
+chartCategoricalColors = ["#0f9f96", "#c97a26", "#9478ee"]
