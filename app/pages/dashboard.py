@@ -73,7 +73,8 @@ st.markdown("""
     </div>
 </div>
 """, unsafe_allow_html=True)
-if not EVAL_AVAILABLE:
+from sample_data import DEMO_MODE
+if DEMO_MODE or not EVAL_AVAILABLE:
     st.markdown("""
     <div style='text-align:center;padding:60px;color:#8b949e;font-size:13px;'>
         Evaluation dashboard requires a local environment with Neo4j and Ollama.<br>

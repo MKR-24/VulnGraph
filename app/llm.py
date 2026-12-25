@@ -273,11 +273,8 @@ def save_explanation(eid: str, parsed: dict, node_type: str):
             )
 
 #Main functions
-def explain_single_node(node:dict,node_type:str)-> dict | None:
-    """
-    Generate explanation for a single node (Vulnerability or Secret).
-    Returns parsed dict on success, None on failure.
-    """
+def build_prompt(node:dict,node_type:str)-> str:
+    """Fill the prompt template for a Vulnerability or Secret, with RAG context if available."""
 
     #Retrieve RAG context first
 
@@ -304,6 +301,14 @@ def explain_single_node(node:dict,node_type:str)-> dict | None:
             line=node.get("line", "?"),
             source=node.get("source", "UNKNOWN_SOURCE")
         )
+    return prompt
+
+def explain_single_node(node:dict,node_type:str)-> dict | None:
+    """
+    Generate explanation for a single node (Vulnerability or Secret).
+    Returns parsed dict on success, None on failure.
+    """
+    prompt = build_prompt(node, node_type)
     print(f" [llm] Explaining {node_type} :{node.get('id') or node.get('rule')}...")
     parsed = call_ollama(prompt)
     if parsed:

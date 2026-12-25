@@ -5,7 +5,6 @@ import os
 import time
 from dotenv import load_dotenv
 from pathlib import Path
-import json
 import html
 
 load_dotenv()
@@ -20,17 +19,13 @@ from schemas import(
     parse_trivy_results,
     parse_gitleaks_findings
 )
-DEMO_DATA_PATH = BASE_DIR / "app" / "demo_data.json"
-def load_demo_data() -> dict:
-    """Load static demo data when Neo4j is unavailable."""
-    try:
-        with open(DEMO_DATA_PATH, "r") as f:
-            return json.load(f)
-    except Exception:
-        return {"findings": [], "stats": {}, "source": "static_demo"}
+import sample_data
+from sample_data import DEMO_MODE
 
 def is_neo4j_available() -> bool:
-    """Check if Neo4j is reachable."""
+    """Check if Neo4j is reachable. Never the case in demo mode, so every view falls back to sample data."""
+    if DEMO_MODE:
+        return False
     try:
         with get_driver().session() as session:
             session.run("RETURN 1")
@@ -280,14 +275,7 @@ def _load_findings(tx, findings):
 #Statistics
 def get_stats():
     if not is_neo4j_available():
-        demo = load_demo_data()
-        s = demo.get("stats", {})
-        return {
-            "files": s.get("files", 0),
-            "vulns": s.get("vulns", 0),
-            "secrets": s.get("secrets", 0),
-            "high_critical": s.get("high_critical", 0)
-        }
+        return sample_data.get_stats()
     try:
         with get_driver().session() as session:
             row = session.run("""
@@ -316,18 +304,7 @@ def get_severity_breakdown():
     
 def get_recent_findings(limit=10):
     if not is_neo4j_available():
-        demo = load_demo_data()
-        findings = demo.get("findings", [])[:limit]
-        return [
-            {
-                "file": f.get("file", ""),
-                "type": f.get("type", ""),
-                "id": f.get("id", ""),
-                "severity": f.get("severity", "UNKNOWN"),
-                "source": f.get("source", "")
-            }
-            for f in findings
-        ]
+        return sample_data.get_findings(limit=limit)
     try:
         with get_driver().session() as session:
             return [dict(r) for r in session.run("""
@@ -351,9 +328,7 @@ def ollama_status():
 def get_explained_findings(limit = 5):
     """Fetch nodes which have LLM explanations."""
     if not is_neo4j_available():
-        demo = load_demo_data()
-        explained = [f for f in demo.get("findings", []) if f.get("explanation")][:limit]
-        return explained
+        return [f for f in sample_data.get_findings() if f["explanation"]][:limit]
     try:
         with get_driver().session() as session:
             return [dict(r) for r in session.run("""
@@ -372,14 +347,23 @@ def get_explained_findings(limit = 5):
         return []
 #Creating the Graph
 
+def get_graph_data():
+    """Returns (nodes, edges) in the format of sample_data.get_graph()."""
+    if not is_neo4j_available():
+        return sample_data.get_graph()
+    with get_driver().session() as session:
+        nodes = [dict(r) for r in session.run(
+            "MATCH (n) RETURN elementId(n) AS id, labels(n)[0] AS label, properties(n) AS properties")]
+        edges = [dict(r) for r in session.run(
+            "MATCH (n)-[r]->(m) RETURN elementId(n) AS source, elementId(m) AS target")]
+    return nodes, edges
+
 def generate_graph():
     try:
-        with get_driver().session() as session:
-            result = list(session.run("MATCH (n)-[r]->(m) RETURN n, r, m"))
-            isolated =list(session.run("MATCH (n) WHERE NOT (n)--() RETURN n"))
+        nodes, edges = get_graph_data()
     except Exception:
             return None
-    if not result and not isolated:
+    if not nodes:
         return None
     
     net = Network(height="650px", width="100%", directed=True, bgcolor="#0d1117", font_color="#c9d1d9")
@@ -404,13 +388,9 @@ def generate_graph():
     }
     """)
     SEV_COLORS = {"CRITICAL": "#ff4444", "HIGH": "#ff8c00", "MEDIUM": "#ffd700", "LOW": "#4fc3a1"}
-    nodes_added = set()
 
-    def add_node(node):
-        nid = node.element_id
-        if nid in nodes_added:
-            return
-        label = list(node.labels)[0]
+    for item in nodes:
+        nid, label, node = item["id"], item["label"], item["properties"]
         source= node.get("source", "")
 
         if label == "File":
@@ -444,16 +424,9 @@ def generate_graph():
             size = 26 if sev in ["CRITICAL", "HIGH"] else 20
 
         net.add_node(nid, label=display, title=title, color=color, size=size)
-        nodes_added.add(nid)
 
-    for record in result:
-        add_node(record["n"])
-        add_node(record["m"])
-        r = record["r"]
-        net.add_edge(r.start_node.element_id, r.end_node.element_id, color="#1e3a5f", width=2, arrows="to")
-
-    for record in isolated:
-        add_node(record["n"])
+    for edge in edges:
+        net.add_edge(edge["source"], edge["target"], color="#1e3a5f", width=2, arrows="to")
 
     os.makedirs("tmp", exist_ok=True)
     path="tmp/vulngraph.html"
@@ -483,7 +456,7 @@ def render_sidebar(stats, severity_breakdown):
 
         st.markdown('<div class="sidebar-section">Controls</div>', unsafe_allow_html=True)
 
-        if st.button("Run Full Scan", type="primary", use_container_width=True):
+        if st.button("Run Full Scan", type="primary", use_container_width=True, disabled=DEMO_MODE):
             if not is_neo4j_available():
                 st.error("Neo4j is not running. Start Docker first: docker start vulngraph-neo4j")
             else:
@@ -564,6 +537,10 @@ def render_main(stats, recent_findings):
     </div>
     """, unsafe_allow_html=True)
 
+    if not is_neo4j_available():
+        reason = "Read-only demo" if DEMO_MODE else "Neo4j is not reachable"
+        st.info(f"{reason}: showing a small made-up project scanned with Gitleaks, Trivy and Bandit.")
+
     # Metrics row
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Files Scanned", stats["files"])
@@ -580,7 +557,7 @@ def render_main(stats, recent_findings):
         st.markdown(
         '<div class="sidebar-section">Attack Path Graph</div>'
         , unsafe_allow_html=True)
-        html_content = generate_graph() if is_neo4j_available() else None
+        html_content = generate_graph()
         if html_content:
             st.markdown('<div class="graph-container">', unsafe_allow_html=True)
             st.components.v1.html(html_content, height=660, scrolling=False)
@@ -634,8 +611,10 @@ def render_main(stats, recent_findings):
         st.markdown("<hr style='margin:20px 0 16px 0;'>", unsafe_allow_html=True)
         tab1, tab2 = st.tabs(["Patch Agent", "AI Explanations"])
         with tab1:
-            finding_input = st.text_input("Finding ID", placeholder="e.g. B404")
-            if st.button("Generate Patch", use_container_width=True):
+            if DEMO_MODE:
+                st.info("Generating patches needs a local installation with Neo4j and Ollama.")
+            finding_input = st.text_input("Finding ID", placeholder="e.g. B404", disabled=DEMO_MODE)
+            if st.button("Generate Patch", use_container_width=True, disabled=DEMO_MODE):
                 if finding_input:
                     with st.spinner(f"Agent analyzing {finding_input}..."):
                         from agent import run_agent_for_finding
@@ -646,8 +625,9 @@ def render_main(stats, recent_findings):
                     st.text_area("Agent Output", value=answer, height=400, label_visibility="collapsed")
         with tab2:
             st.markdown('<div class="sidebar-section">AI Explanations</div>', unsafe_allow_html=True)
-            ollama_up = ollama_status()
-            if not ollama_up:
+            if DEMO_MODE:
+                st.info(sample_data.explanations_note())
+            elif not ollama_status():
                 st.markdown("""
                 <div style='background:#1a1a0d;border:1px solid #3d3000;border-radius:6px;
                             padding:10px 12px;font-size:11px;color:#ffd700;
@@ -710,7 +690,7 @@ def render_main(stats, recent_findings):
                     explanation = html.escape(item.get('explanation', '—'))
                     why_dangerous = html.escape(item.get('why_dangerous', '—'))
                     fix = html.escape(item.get('fix', '—'))
-                    cwe = html.escape(item.get('cwe', 'N/A'))
+                    cwe = html.escape(item.get('cwe') or 'N/A')
 
                     with st.expander(f"{item.get('id', item.get('rule', '?'))[:20]} — {sev}"):
                         st.markdown(f"""
@@ -728,7 +708,7 @@ def render_main(stats, recent_findings):
 #Main Fn
 def main():
     stats= get_stats()
-    severity = get_severity_breakdown() if is_neo4j_available() else []
+    severity = get_severity_breakdown() if is_neo4j_available() else sample_data.get_severity_breakdown()
     render_sidebar(stats, severity)
     render_main(stats, get_recent_findings())
 

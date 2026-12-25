@@ -11,20 +11,26 @@ Endpoints:
     GET  /scan/status         → outcome of the last scan
     POST /explain             → trigger LLM explanation generation (background task)
  
-Run with:
+Visitors without full access (see access.py) get sample data from the GET endpoints
+and are refused everywhere else.
+
+Run from the app/ folder with:
     uvicorn api:app --reload --port 8000
  
 """
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Response, Security
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Literal, Optional
 from neo4j import GraphDatabase
 from dotenv import load_dotenv
 import os
 from pathlib import Path
+import sample_data
+from access import ALLOWED_ORIGINS, has_full_access, require_full_access, scan_limiter
 from agent import run_agent_for_finding
+from repo_clone import clone_repo, validate_repo_url
 
 load_dotenv()
 
@@ -36,20 +42,26 @@ NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "vulngraph123")
 #APP
 app= FastAPI(
     title="VulnGraph API",
-    description="REST API for the VulnGraph ASPM Platform, Exposes scan results,attack graph data, and LLM generated vulnerability explanations.",
+    description="REST API for the VulnGraph ASPM Platform. Without an API key the read endpoints return a sample project; live data, scans and patches need the X-API-Key header.",
     version="0.1.0",
 )
 
 #Allow Streamlit frontend to call this api
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:8501","http://localhost:3000","*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET","POST"],
+    allow_headers=["Content-Type","X-API-Key"],
+    expose_headers=["X-VulnGraph-Data"],
 )
 #Neo4j
 def get_driver():
     return GraphDatabase.driver(NEO4J_URI,auth=(NEO4J_USER,NEO4J_PASSWORD))
+
+def use_live_data(response: Response, allowed: bool = Security(has_full_access)) -> bool:
+    """For GET endpoints. The header tells callers which data they were given."""
+    response.headers["X-VulnGraph-Data"] = "live" if allowed else "sample"
+    return allowed
 
 #Pydantic models
 class HealthResponse(BaseModel):
@@ -137,9 +149,9 @@ class SBOMResponse(BaseModel):
 class RepoScanRequest(BaseModel):
     repo_url: str = Field(..., description="Public GitHub repo URL")
     
-@app.get("/sbom", tags=["SBOM"])
+@app.get("/sbom", tags=["SBOM"], dependencies=[Security(require_full_access)])
 def get_sbom(
-    format: str = Query("cyclonedx", description="SBOM format: cyclonedx or spdx-json"),
+    format: Literal["cyclonedx", "spdx-json"] = Query("cyclonedx", description="SBOM format: cyclonedx or spdx-json"),
     target: Optional[str] = Query(None, description="Target path to scan")
 ):
     """
@@ -159,7 +171,7 @@ def get_sbom(
 
 # Background task functions
 
-# Outcome of the most recent POST /scan in this process
+# Outcome of the most recent POST /scan or /scan/repo in this process
 last_scan = {"status": "never_run", "counts": {}, "errors": {}}
 
 def run_scan_task():
@@ -176,6 +188,8 @@ def run_scan_task():
         }
     except Exception as e:
         last_scan = {"status": "failed", "counts": {}, "errors": {"scan": str(e)}}
+    finally:
+        scan_limiter.release()
     print(f"[api] Background scan: {last_scan}")
     
 def run_explain_task():
@@ -217,11 +231,16 @@ def health_check():
     return HealthResponse(status=overall,neo4j=neo4j_status,ollama=ollama_status)
 
 @app.get("/stats", response_model=StatsResponse, tags=["Findings"])
-def get_status():
+def get_status(live: bool = Security(use_live_data)):
     """
     Return scan metrics: file count, vulnerability count, secret count,
     high/critical count, total findings and number of LLM explanations.
     """
+    if not live:
+        s = sample_data.get_stats()
+        return StatsResponse(files=s["files"], vulnerabilities=s["vulns"], secrets=s["secrets"],
+                             high_critical=s["high_critical"], total_findings=s["vulns"]+s["secrets"],
+                             explained=s["explained"])
     try:
         with get_driver().session() as session:
             row= session.run("""
@@ -253,7 +272,8 @@ def get_status():
 def get_findings(
     severity: Optional[str] = Query(None, description="Filter by severity: LOW, MEDIUM, HIGH, CRITICAL"),
     source: Optional[str]=Query(None,description="Filter by scanner: bandit,trivy,gitleaks"),
-    limit:int=Query(50, ge=1, le=500, description="Max results to return")
+    limit:int=Query(50, ge=1, le=500, description="Max results to return"),
+    live: bool = Security(use_live_data)
 ):
     """
     Return all findings
@@ -262,6 +282,9 @@ def get_findings(
     GET /findings?source=bandit&severity=LOW
     GET /findings?limit=10
     """
+    if not live:
+        return [FindingSummary(**f, has_explanation=bool(f["explanation"]))
+                for f in sample_data.get_findings(severity, source, limit)]
     try:
         with get_driver().session() as session:
             where_clauses=[]
@@ -278,7 +301,7 @@ def get_findings(
 
             res=session.run(f"""
                 MATCH (f:File)-[]->(n)
-                WHERE n:Vulnerability OR  n:Secret
+                WHERE (n:Vulnerability OR n:Secret)
                 {and_str}
                 RETURN elementId(n) AS node_id,
                         labels(n)[0] AS type,
@@ -307,10 +330,15 @@ def get_findings(
         raise HTTPException(status_code=500, detail=f"DB error:{str(e)}")
 
 @app.get("/findings/{finding_id}", response_model=FindingDetail, tags=["Findings"])
-def get_finding(finding_id:str):
+def get_finding(finding_id:str, live: bool = Security(use_live_data)):
     """
     Return single finding by id with full LLM explanation
     """
+    if not live:
+        sample = sample_data.get_finding(finding_id)
+        if sample is None:
+            raise HTTPException(status_code=404, detail=f"Finding '{finding_id}' is not in the sample data")
+        return FindingDetail(**sample)
     try:
         with get_driver().session() as session:
             res=session.run("""
@@ -358,12 +386,15 @@ def get_finding(finding_id:str):
     
 
 @app.get("/graph", response_model=GraphResponse,tags=["Graph"])
-def get_graph(limit:int=Query(200,ge=1,le=1000)):
+def get_graph(limit:int=Query(200,ge=1,le=1000), live: bool = Security(use_live_data)):
     """
     Return attack path graph  data as JSON-nodes and edges.
     Node labels: File, Vulnerability,Secret
     Edge types: HAS_Vulnerability, CONTAINS
     """
+    if not live:
+        nodes, edges = sample_data.get_graph(limit)
+        return GraphResponse(nodes=nodes, edges=edges, node_count=len(nodes), edge_count=len(edges))
     try:
         with get_driver().session() as session:
             edge_res=session.run("""
@@ -409,24 +440,25 @@ def get_graph(limit:int=Query(200,ge=1,le=1000)):
     except Exception as e:
         raise HTTPException(status_code=500,detail=f"DB error:{str(e)}")
 
-@app.post("/scan",response_model=ScanResponse, status_code=202,tags=["Actions"])
+@app.post("/scan",response_model=ScanResponse, status_code=202,tags=["Actions"], dependencies=[Security(require_full_access)])
 def trigger_scan(background_task:BackgroundTasks):
     """
     Full scan start in background
     Returns 202 if the server accepts
     """
+    scan_limiter.acquire()
     background_task.add_task(run_scan_task)
     return ScanResponse(
         status="accepted",
         message="Scan started in background. See GET /scan/status for the outcome."
     )
 
-@app.get("/scan/status",tags=["Actions"])
+@app.get("/scan/status",tags=["Actions"], dependencies=[Security(require_full_access)])
 def scan_status():
     """Outcome of the last scan. 'incomplete' means at least one scanner failed."""
     return last_scan
 
-@app.post("/explain",response_model=ExplainResponse,status_code=202,tags=["Actions"])
+@app.post("/explain",response_model=ExplainResponse,status_code=202,tags=["Actions"], dependencies=[Security(require_full_access)])
 def trigger_explain(background_tasks: BackgroundTasks):
     """
     LLM explanation for unexplained findings
@@ -437,7 +469,7 @@ def trigger_explain(background_tasks: BackgroundTasks):
         message="Explanation generation started"
     )
 
-@app.post("/agent/fix", response_model=AgentResponse, tags=["Agent"])
+@app.post("/agent/fix", response_model=AgentResponse, tags=["Agent"], dependencies=[Security(require_full_access)])
 async def agent_fix(request: AgentRequest, background_tasks: BackgroundTasks):
     """
     Synchronous endpoint — blocks for 60-120 seconds.
@@ -454,24 +486,40 @@ async def agent_fix(request: AgentRequest, background_tasks: BackgroundTasks):
     return AgentResponse(**result)
 
 def clone_and_scan(repo_url: str):
-    import subprocess
+    global last_scan
     import tempfile
-    with tempfile.TemporaryDirectory() as tmpdir:
-        result = subprocess.run(
-            ["git", "clone", "--depth", "1", repo_url, tmpdir],
-            capture_output=True, text=True, timeout=120
-        )
-        if result.returncode != 0:
-            print(f"[api] Clone failed: {result.stderr}")
-            return
-        from scanner import run_scanners
-        findings, errors = run_scanners(target_dir=tmpdir)
-        print(f"[api] Scan done: { {k: len(v) for k, v in findings.items()} }, failed scanners: {errors}")
-    
-@app.post("/scan/repo", tags=["Actions"], status_code=202)
-async def scan_repo(request: RepoScanRequest, background_tasks: BackgroundTasks):
-    background_tasks.add_task(clone_and_scan, request.repo_url)
-    return {"status": "accepted", "repo": request.repo_url}
+    from scanner import run_scanners
+    last_scan = {"status": "running", "counts": {}, "errors": {}, "repo": repo_url}
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = os.path.join(tmpdir, "repo")
+            os.mkdir(target)
+            clone_repo(repo_url, target)
+            findings, errors = run_scanners(target_dir=target)
+        last_scan = {
+            "status": "failed" if not findings else "incomplete" if errors else "completed",
+            "counts": {k: len(v) for k, v in findings.items()},
+            "errors": errors,
+            "repo": repo_url
+        }
+    except Exception as e:
+        last_scan = {"status": "failed", "counts": {}, "errors": {"clone": str(e)}, "repo": repo_url}
+    finally:
+        scan_limiter.release()
+    print(f"[api] Repo scan: {last_scan}")
+
+@app.post("/scan/repo", tags=["Actions"], status_code=202, dependencies=[Security(require_full_access)])
+def scan_repo(request: RepoScanRequest, background_tasks: BackgroundTasks):
+    """
+    Scan a public GitHub repository. Only the number of findings is kept, see GET /scan/status.
+    """
+    try:
+        repo_url = validate_repo_url(request.repo_url)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    scan_limiter.acquire()
+    background_tasks.add_task(clone_and_scan, repo_url)
+    return {"status": "accepted", "repo": repo_url}
 
 #Entry point
 if __name__ == "__main__":
