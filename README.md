@@ -137,7 +137,7 @@ uvicorn api:app --reload --port 8000
 
 ### Scan your own codebase
 
-Click **Run Full Scan** in the dashboard, or:
+Click **Run full scan** in the dashboard, or:
 
 ```bash
 cd app
@@ -311,7 +311,7 @@ Model comparison results:
 ```
 VulnGraph/
 ├── app/
-│   ├── main.py          # Streamlit dashboard
+│   ├── main.py          # Streamlit dashboard: findings page and navigation
 │   ├── api.py           # FastAPI backend
 │   ├── scanner.py       # Gitleaks + Trivy + Bandit pipeline
 │   ├── llm.py           # LLM explanation generation
@@ -321,8 +321,11 @@ VulnGraph/
 │   ├── agent.py         # Deterministic agentic pipeline
 │   ├── tools.py         # Agent tool implementations
 │   ├── mcp_server.py    # MCP server
-│   └── pages/
-│       └── 2_📊_Eval_Dashboard.py
+│   ├── ui.py            # Dashboard styles and wording
+│   ├── graph_view.py    # Attack graph component
+│   └── app_pages/
+│       └── dashboard.py # Explanation quality page
+├── .streamlit/config.toml  # Dashboard theme
 ├── .github/workflows/
 │   ├── scan.yml         # Security scan CI
 │   └── eval.yml         # LLM eval CI

@@ -10,7 +10,6 @@ numpy==2.3.5
 scikit-learn==1.8.0
 plotly==6.7.0
 pandas==2.3.3
-pyvis==0.3.2
 mcp==1.27.1
 python-multipart==0.0.29
 httpx==0.28.1
