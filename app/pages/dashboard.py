@@ -4,6 +4,7 @@ pages/dashboard.py — LLM Evaluation Dashboard
 Shows evaluation score trends, per-finding breakdown,
 and model comparison charts from the SQLite eval database.
 """
+import os
 import streamlit as st
 import pandas as pd
 import plotly.express as px
@@ -73,7 +74,8 @@ st.markdown("""
     </div>
 </div>
 """, unsafe_allow_html=True)
-if not EVAL_AVAILABLE:
+DEMO_MODE = os.getenv("VULNGRAPH_DEMO", "").lower() in ("1", "true", "yes")
+if DEMO_MODE or not EVAL_AVAILABLE:
     st.markdown("""
     <div style='text-align:center;padding:60px;color:#8b949e;font-size:13px;'>
         Evaluation dashboard requires a local environment with Neo4j and Ollama.<br>

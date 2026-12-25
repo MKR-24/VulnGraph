@@ -1,220 +1,354 @@
 {
+  "source": "static_demo",
+  "project": "sample-shop",
+  "files": [
+    "requirements.txt",
+    "shop/accounts.py",
+    "shop/config.py",
+    "shop/orders.py",
+    "shop/reports.py"
+  ],
   "findings": [
     {
-      "file": "env",
+      "file": "shop/config.py",
       "type": "Secret",
-      "id": "huggingface-token",
+      "id": "aws-access-key",
       "severity": "SECRET",
       "source": "gitleaks",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": null
+      "lines": [
+        2
+      ],
+      "text": "",
+      "cwe": "CWE-798",
+      "explanation": "An AWS access key ID is written directly in the source code.",
+      "why_dangerous": "Together with its secret key it gives access to the AWS account.",
+      "fix": "Deactivate the key and use an IAM role or environment variables instead.",
+      "llm_model": "hand-written sample"
     },
     {
-      "file": "vulnerable_code.py",
+      "file": "shop/config.py",
       "type": "Secret",
-      "id": "generic-api-token",
+      "id": "github-pat",
       "severity": "SECRET",
-      "source": "gitleaks",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": null
-    },
-    {
-      "file": "test_secret.py",
-      "type": "Secret",
-      "id": "generic-api-token",
-      "severity": "SECRET",
-      "source": "gitleaks",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": null
-    },
-    {
-      "file": "test_secret.py",
-      "type": "Secret",
-      "id": "test-api-key",
-      "severity": "SECRET",
-      "source": "gitleaks",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": null
-    },
-    {
-      "file": "app/main.py",
-      "type": "Vulnerability",
-      "id": "B110",
-      "severity": "LOW",
-      "source": "bandit",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": "CWE-703"
-    },
-    {
-      "file": "app/api.py",
-      "type": "Vulnerability",
-      "id": "B110",
-      "severity": "LOW",
-      "source": "bandit",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": "CWE-703"
-    },
-    {
-      "file": "app/api.py",
-      "type": "Vulnerability",
-      "id": "B104",
-      "severity": "MEDIUM",
-      "source": "bandit",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": "CWE-605"
-    },
-    {
-      "file": "vulnerable_code.py",
-      "type": "Vulnerability",
-      "id": "B404",
-      "severity": "LOW",
-      "source": "bandit",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": "CWE-78"
-    },
-    {
-      "file": "app/scanner.py",
-      "type": "Vulnerability",
-      "id": "B404",
-      "severity": "LOW",
-      "source": "bandit",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": "CWE-78"
-    },
-    {
-      "file": "app/scanner.py",
-      "type": "Vulnerability",
-      "id": "B603",
-      "severity": "LOW",
-      "source": "bandit",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": "CWE-78"
-    },
-    {
-      "file": "vulnerable_code.py",
-      "type": "Vulnerability",
-      "id": "B105",
-      "severity": "LOW",
-      "source": "bandit",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": "CWE-259"
-    },
-    {
-      "file": "test_secret.py",
-      "type": "Vulnerability",
-      "id": "B105",
-      "severity": "LOW",
-      "source": "bandit",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": "CWE-259"
-    },
-    {
-      "file": "vulnerable_code.py",
-      "type": "Vulnerability",
-      "id": "B605",
-      "severity": "HIGH",
-      "source": "bandit",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": "CWE-78"
-    },
-    {
-      "file": "vulnerable_code.py",
-      "type": "Vulnerability",
-      "id": "B607",
-      "severity": "LOW",
-      "source": "bandit",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": "CWE-78"
-    },
-    {
-      "file": "vulnerable_code.py",
-      "type": "Vulnerability",
-      "id": "B602",
-      "severity": "LOW",
-      "source": "bandit",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": "CWE-78"
+      "source": "trivy",
+      "lines": [],
+      "text": "",
+      "cwe": "CWE-798",
+      "explanation": "A GitHub personal access token is written directly in the source code.",
+      "why_dangerous": "Anyone who can read the code can act on GitHub with the token's permissions.",
+      "fix": "Revoke the token, then load a new one from an environment variable or secrets manager.",
+      "llm_model": "hand-written sample"
     },
     {
       "file": "requirements.txt",
       "type": "Vulnerability",
-      "id": "CVE-2026-28684",
-      "severity": "MEDIUM",
-      "source": "trivy",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": null
-    },
-    {
-      "file": "requirements.txt",
-      "type": "Vulnerability",
-      "id": "CVE-2026-33682",
-      "severity": "MEDIUM",
-      "source": "trivy",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": null
-    },
-    {
-      "file": "env",
-      "type": "Vulnerability",
-      "id": "hugging-face-access-token",
+      "id": "CVE-2020-14343",
       "severity": "CRITICAL",
       "source": "trivy",
-      "explanation": null,
-      "why_dangerous": null,
-      "fix": null,
-      "cwe": null
+      "lines": [],
+      "text": "PyYAML: incomplete fix for CVE-2020-1747",
+      "cwe": null,
+      "explanation": "This PyYAML version can run code when it parses YAML with the full loader.",
+      "why_dangerous": "An attacker who supplies a YAML file can take over the process.",
+      "fix": "Upgrade to PyYAML 5.4 or later and parse with yaml.safe_load.",
+      "llm_model": "hand-written sample"
     },
     {
-      "file": "env",
+      "file": "shop/accounts.py",
+      "type": "Vulnerability",
+      "id": "B324",
+      "severity": "HIGH",
+      "source": "bandit",
+      "lines": [
+        5
+      ],
+      "text": "hashlib \u2014 Use of weak MD5 hash for security. Consider usedforsecurity=False",
+      "cwe": "CWE-327",
+      "explanation": "Passwords are hashed with MD5, which is fast and has no salt.",
+      "why_dangerous": "If the database leaks, most passwords can be recovered quickly.",
+      "fix": "Use a password hashing function such as argon2 or bcrypt.",
+      "llm_model": "hand-written sample"
+    },
+    {
+      "file": "shop/reports.py",
+      "type": "Vulnerability",
+      "id": "B602",
+      "severity": "HIGH",
+      "source": "bandit",
+      "lines": [
+        6
+      ],
+      "text": "subprocess_popen_with_shell_equals_true \u2014 subprocess call with shell=True identified, security issue.",
+      "cwe": "CWE-78",
+      "explanation": "A shell command is built from the folder argument and run with shell=True.",
+      "why_dangerous": "A folder name containing shell characters such as ';' runs extra commands on the server.",
+      "fix": "Pass a list and drop the shell: subprocess.run(['tar', 'czf', 'report.tgz', '--', folder])",
+      "llm_model": "hand-written sample"
+    },
+    {
+      "file": "shop/orders.py",
+      "type": "Vulnerability",
+      "id": "B608",
+      "severity": "MEDIUM",
+      "source": "bandit",
+      "lines": [
+        6
+      ],
+      "text": "hardcoded_sql_expressions \u2014 Possible SQL injection vector through string-based query construction.",
+      "cwe": "CWE-89",
+      "explanation": "The SQL query is built by inserting the customer name into the string.",
+      "why_dangerous": "A crafted name can change the query, letting an attacker read or alter any row.",
+      "fix": "Use a parameterized query: conn.execute('SELECT * FROM orders WHERE customer = ?', (customer,))",
+      "llm_model": "hand-written sample"
+    },
+    {
+      "file": "shop/reports.py",
+      "type": "Vulnerability",
+      "id": "B301",
+      "severity": "MEDIUM",
+      "source": "bandit",
+      "lines": [
+        11
+      ],
+      "text": "blacklist \u2014 Pickle and modules that wrap it can be unsafe when used to deserialize untrusted data, possible security issue.",
+      "cwe": "CWE-502",
+      "explanation": "A report file is loaded with pickle.",
+      "why_dangerous": "Loading a pickle can run code, so anyone who can supply the file controls the process.",
+      "fix": "Store reports in a data-only format such as JSON.",
+      "llm_model": "hand-written sample"
+    },
+    {
+      "file": "shop/config.py",
       "type": "Secret",
-      "id": "hugging-face-access-token",
+      "id": "aws-access-key-id",
       "severity": "SECRET",
       "source": "trivy",
+      "lines": [],
+      "text": "",
+      "cwe": "CWE-798",
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "cwe": null
+      "llm_model": null
+    },
+    {
+      "file": "shop/config.py",
+      "type": "Secret",
+      "id": "generic-api-token",
+      "severity": "SECRET",
+      "source": "gitleaks",
+      "lines": [
+        1,
+        2
+      ],
+      "text": "",
+      "cwe": "CWE-798",
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "requirements.txt",
+      "type": "Vulnerability",
+      "id": "CVE-2020-1747",
+      "severity": "CRITICAL",
+      "source": "trivy",
+      "lines": [],
+      "text": "PyYAML: arbitrary command execution through python/object/new when FullLoader is used",
+      "cwe": null,
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "requirements.txt",
+      "type": "Vulnerability",
+      "id": "CVE-2018-18074",
+      "severity": "HIGH",
+      "source": "trivy",
+      "lines": [],
+      "text": "python-requests: Redirect from HTTPS to HTTP does not remove Authorization header",
+      "cwe": null,
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "requirements.txt",
+      "type": "Vulnerability",
+      "id": "CVE-2020-28493",
+      "severity": "MEDIUM",
+      "source": "trivy",
+      "lines": [],
+      "text": "python-jinja2: ReDoS vulnerability in the urlize filter",
+      "cwe": null,
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "requirements.txt",
+      "type": "Vulnerability",
+      "id": "CVE-2023-32681",
+      "severity": "MEDIUM",
+      "source": "trivy",
+      "lines": [],
+      "text": "python-requests: Unintended leak of Proxy-Authorization header",
+      "cwe": null,
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "requirements.txt",
+      "type": "Vulnerability",
+      "id": "CVE-2024-22195",
+      "severity": "MEDIUM",
+      "source": "trivy",
+      "lines": [],
+      "text": "jinja2: HTML attribute injection when passing user input as keys to xmlattr filter",
+      "cwe": null,
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "requirements.txt",
+      "type": "Vulnerability",
+      "id": "CVE-2024-34064",
+      "severity": "MEDIUM",
+      "source": "trivy",
+      "lines": [],
+      "text": "jinja2: accepts keys containing non-attribute characters",
+      "cwe": null,
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "requirements.txt",
+      "type": "Vulnerability",
+      "id": "CVE-2024-35195",
+      "severity": "MEDIUM",
+      "source": "trivy",
+      "lines": [],
+      "text": "requests: subsequent requests to the same host ignore cert verification",
+      "cwe": null,
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "requirements.txt",
+      "type": "Vulnerability",
+      "id": "CVE-2024-47081",
+      "severity": "MEDIUM",
+      "source": "trivy",
+      "lines": [],
+      "text": "requests: Requests vulnerable to .netrc credentials leak via malicious URLs",
+      "cwe": null,
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "requirements.txt",
+      "type": "Vulnerability",
+      "id": "CVE-2024-56326",
+      "severity": "MEDIUM",
+      "source": "trivy",
+      "lines": [],
+      "text": "jinja2: Jinja has a sandbox breakout through indirect reference to format method",
+      "cwe": null,
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "requirements.txt",
+      "type": "Vulnerability",
+      "id": "CVE-2025-27516",
+      "severity": "MEDIUM",
+      "source": "trivy",
+      "lines": [],
+      "text": "jinja2: Jinja sandbox breakout through attr filter selecting format method",
+      "cwe": null,
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "requirements.txt",
+      "type": "Vulnerability",
+      "id": "CVE-2026-25645",
+      "severity": "MEDIUM",
+      "source": "trivy",
+      "lines": [],
+      "text": "requests: Requests: Security bypass due to predictable temporary file creation",
+      "cwe": null,
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "shop/config.py",
+      "type": "Vulnerability",
+      "id": "B105",
+      "severity": "LOW",
+      "source": "bandit",
+      "lines": [
+        1
+      ],
+      "text": "hardcoded_password_string \u2014 Possible hardcoded password: '***'",
+      "cwe": "CWE-259",
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "shop/reports.py",
+      "type": "Vulnerability",
+      "id": "B403",
+      "severity": "LOW",
+      "source": "bandit",
+      "lines": [
+        1
+      ],
+      "text": "blacklist \u2014 Consider possible security implications associated with pickle module.",
+      "cwe": "CWE-502",
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
+    },
+    {
+      "file": "shop/reports.py",
+      "type": "Vulnerability",
+      "id": "B404",
+      "severity": "LOW",
+      "source": "bandit",
+      "lines": [
+        2
+      ],
+      "text": "blacklist \u2014 Consider possible security implications associated with the subprocess module.",
+      "cwe": "CWE-78",
+      "explanation": null,
+      "why_dangerous": null,
+      "fix": null,
+      "llm_model": null
     }
-  ],
-  "stats": {
-    "files": 32,
-    "vulns": 11,
-    "secrets": 4,
-    "high_critical": 2
-  },
-  "source": "static_demo"
+  ]
 }

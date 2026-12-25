@@ -11,7 +11,7 @@ pinned: false
 
 **AI-powered Application Security Posture Management (ASPM) platform.** Scans codebases for vulnerabilities and secrets, models attack paths as a graph, and generates LLM-powered explanations and code patches.
 
-> ⚠️ **For full functionality, run locally.** The deployed demo runs in static mode — scans, LLM explanations, and agent patches require a local environment with Neo4j and Ollama.
+> ⚠️ **The live demo is read-only.** It shows real scanner results for a small, made-up vulnerable project. Scans, LLM explanations, and agent patches need a local installation with Neo4j and Ollama.
 
 **Live Demo**
 - Dashboard: https://huggingface.co/spaces/MKR-24/VulnGraph
@@ -129,7 +129,8 @@ python rag.py
 streamlit run app/main.py
 
 # API (separate terminal)
-uvicorn app.api:app --reload --port 8000
+cd app
+uvicorn api:app --reload --port 8000
 ```
 
 ---
@@ -155,12 +156,12 @@ results = scan_all(target_dir="/path/to/repo")  # raises ScannerError if a scann
 ### Scan via API (Git URL)
 
 ```bash
-curl -X POST https://vulngraph-api.onrender.com/scan/repo \
+curl -X POST http://localhost:8000/scan/repo \
   -H "Content-Type: application/json" \
   -d '{"repo_url": "https://github.com/anxolerd/dvpwa"}'
 ```
 
-> Note: The `/scan/repo` endpoint clones and scans the repo but does not store results in Neo4j on the deployed version. For full pipeline including LLM explanations and graph visualization, run locally.
+> Note: `/scan/repo` accepts only `https://github.com/owner/repo` URLs, up to 200 MB and 2 minutes to clone. It reports the number of findings per scanner in `GET /scan/status` and does not store them in Neo4j.
 
 ### Generate LLM explanations
 
@@ -194,6 +195,30 @@ Add to `%APPDATA%\Claude\claude_desktop_config.json`:
 ```
 
 Available tools: `query_attack_graph`, `search_knowledge_base`, `get_file_context`, `generate_patch`, `get_finding_explanation`
+
+---
+
+## Public Demo and API Access
+
+| Caller | Read endpoints | Actions (`/scan`, `/scan/status`, `/scan/repo`, `/explain`, `/agent/fix`, `/sbom`) |
+|--------|----------------|---------|
+| Same machine, no key configured | Live data | Allowed |
+| Correct `X-API-Key` header | Live data | Allowed |
+| Anyone else | Sample data | Refused |
+
+A public server without a key is locked, not open. The `X-VulnGraph-Data` response header says whether data is `live` or `sample`. Scans run one at a time and are limited per hour.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `VULNGRAPH_API_KEY` | not set | API: key that unlocks live data and actions. Create one with `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
+| `VULNGRAPH_ALLOWED_ORIGINS` | local dashboard and the Hugging Face Space | API: comma-separated websites whose pages may call the API |
+| `VULNGRAPH_SCANS_PER_HOUR` | `6` | API: scan limit |
+| `VULNGRAPH_MAX_CLONE_MB` | `200` | API: largest repository `/scan/repo` will clone |
+| `VULNGRAPH_DEMO` | `true` in the Dockerfile | Dashboard: show only sample data and disable scans and patches |
+
+Behind a reverse proxy of your own, always set `VULNGRAPH_API_KEY`.
+
+The sample data is in `app/demo_data.json`. `python app/demo.py` regenerates it by scanning a generated project with the real scanners. Its explanations are hand-written, not LLM output.
 
 ---
 
