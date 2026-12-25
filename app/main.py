@@ -20,9 +20,7 @@ from schemas import(
     parse_gitleaks_findings
 )
 import sample_data
-
-# Set on public deployments: always show sample data and hide everything that runs a scan or an LLM
-DEMO_MODE = os.getenv("VULNGRAPH_DEMO", "").lower() in ("1", "true", "yes")
+from sample_data import DEMO_MODE
 
 def is_neo4j_available() -> bool:
     """Check if Neo4j is reachable. Never the case in demo mode, so every view falls back to sample data."""
@@ -628,7 +626,7 @@ def render_main(stats, recent_findings):
         with tab2:
             st.markdown('<div class="sidebar-section">AI Explanations</div>', unsafe_allow_html=True)
             if DEMO_MODE:
-                st.info("Hand-written examples. A local installation generates these with an LLM.")
+                st.info(sample_data.explanations_note())
             elif not ollama_status():
                 st.markdown("""
                 <div style='background:#1a1a0d;border:1px solid #3d3000;border-radius:6px;

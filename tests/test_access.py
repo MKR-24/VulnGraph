@@ -167,7 +167,7 @@ def test_clone_is_stopped_at_limits(tmp_path, monkeypatch, limit, value, message
 def test_cors_allows_only_the_dashboard():
     def allowed(origin):
         return visitor().get("/stats", headers={"Origin": origin}).headers.get("access-control-allow-origin")
-    assert allowed("https://mkr-24-vulngraph.hf.space") == "https://mkr-24-vulngraph.hf.space"
+    assert allowed("http://localhost:8501") == "http://localhost:8501"
     assert allowed("https://evil.example") is None
 
 

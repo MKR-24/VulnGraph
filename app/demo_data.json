@@ -23,7 +23,8 @@
       "explanation": "An AWS access key ID is written directly in the source code.",
       "why_dangerous": "Together with its secret key it gives access to the AWS account.",
       "fix": "Deactivate the key and use an IAM role or environment variables instead.",
-      "llm_model": "hand-written sample"
+      "llm_model": "hand-written sample",
+      "patch": null
     },
     {
       "file": "shop/config.py",
@@ -37,7 +38,8 @@
       "explanation": "A GitHub personal access token is written directly in the source code.",
       "why_dangerous": "Anyone who can read the code can act on GitHub with the token's permissions.",
       "fix": "Revoke the token, then load a new one from an environment variable or secrets manager.",
-      "llm_model": "hand-written sample"
+      "llm_model": "hand-written sample",
+      "patch": null
     },
     {
       "file": "requirements.txt",
@@ -51,7 +53,8 @@
       "explanation": "This PyYAML version can run code when it parses YAML with the full loader.",
       "why_dangerous": "An attacker who supplies a YAML file can take over the process.",
       "fix": "Upgrade to PyYAML 5.4 or later and parse with yaml.safe_load.",
-      "llm_model": "hand-written sample"
+      "llm_model": "hand-written sample",
+      "patch": null
     },
     {
       "file": "shop/accounts.py",
@@ -67,7 +70,13 @@
       "explanation": "Passwords are hashed with MD5, which is fast and has no salt.",
       "why_dangerous": "If the database leaks, most passwords can be recovered quickly.",
       "fix": "Use a password hashing function such as argon2 or bcrypt.",
-      "llm_model": "hand-written sample"
+      "llm_model": "hand-written sample",
+      "patch": {
+        "patch_description": "Hash passwords with scrypt and a random salt.",
+        "patched_code": "import hashlib\nimport os\n\n\ndef hash_password(password):\n    salt = os.urandom(16)\n    digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=5)\n    return salt.hex() + \":\" + digest.hex()",
+        "explanation": "Scrypt is slow by design and the salt makes every hash unique. Existing hashes must be migrated.",
+        "made_by": "hand-written sample"
+      }
     },
     {
       "file": "shop/reports.py",
@@ -83,7 +92,13 @@
       "explanation": "A shell command is built from the folder argument and run with shell=True.",
       "why_dangerous": "A folder name containing shell characters such as ';' runs extra commands on the server.",
       "fix": "Pass a list and drop the shell: subprocess.run(['tar', 'czf', 'report.tgz', '--', folder])",
-      "llm_model": "hand-written sample"
+      "llm_model": "hand-written sample",
+      "patch": {
+        "patch_description": "Run tar directly, without a shell.",
+        "patched_code": "def archive(folder):\n    subprocess.run([\"tar\", \"czf\", \"report.tgz\", \"--\", folder], check=True)",
+        "explanation": "Without a shell, special characters in the folder name are never interpreted.",
+        "made_by": "hand-written sample"
+      }
     },
     {
       "file": "shop/orders.py",
@@ -99,7 +114,13 @@
       "explanation": "The SQL query is built by inserting the customer name into the string.",
       "why_dangerous": "A crafted name can change the query, letting an attacker read or alter any row.",
       "fix": "Use a parameterized query: conn.execute('SELECT * FROM orders WHERE customer = ?', (customer,))",
-      "llm_model": "hand-written sample"
+      "llm_model": "hand-written sample",
+      "patch": {
+        "patch_description": "Pass the customer name as a query parameter.",
+        "patched_code": "def find_orders(db_path, customer):\n    conn = sqlite3.connect(db_path)\n    query = \"SELECT * FROM orders WHERE customer = ?\"\n    return conn.execute(query, (customer,)).fetchall()",
+        "explanation": "The database driver treats the value as data, so it can no longer change the query.",
+        "made_by": "hand-written sample"
+      }
     },
     {
       "file": "shop/reports.py",
@@ -115,7 +136,13 @@
       "explanation": "A report file is loaded with pickle.",
       "why_dangerous": "Loading a pickle can run code, so anyone who can supply the file controls the process.",
       "fix": "Store reports in a data-only format such as JSON.",
-      "llm_model": "hand-written sample"
+      "llm_model": "hand-written sample",
+      "patch": {
+        "patch_description": "Store reports as JSON.",
+        "patched_code": "def load_report(path):\n    with open(path, encoding=\"utf-8\") as f:\n        return json.load(f)",
+        "explanation": "JSON holds only data, so loading a file cannot run code. Existing reports must be converted.",
+        "made_by": "hand-written sample"
+      }
     },
     {
       "file": "shop/config.py",
@@ -129,7 +156,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "shop/config.py",
@@ -146,7 +174,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "requirements.txt",
@@ -160,7 +189,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "requirements.txt",
@@ -174,7 +204,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "requirements.txt",
@@ -188,7 +219,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "requirements.txt",
@@ -202,7 +234,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "requirements.txt",
@@ -216,7 +249,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "requirements.txt",
@@ -230,7 +264,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "requirements.txt",
@@ -244,7 +279,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "requirements.txt",
@@ -258,7 +294,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "requirements.txt",
@@ -272,7 +309,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "requirements.txt",
@@ -286,7 +324,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "requirements.txt",
@@ -300,7 +339,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "shop/config.py",
@@ -316,7 +356,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "shop/reports.py",
@@ -332,7 +373,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     },
     {
       "file": "shop/reports.py",
@@ -348,7 +390,8 @@
       "explanation": null,
       "why_dangerous": null,
       "fix": null,
-      "llm_model": null
+      "llm_model": null,
+      "patch": null
     }
   ]
 }

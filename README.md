@@ -14,9 +14,7 @@ pinned: false
 > ⚠️ **The live demo is read-only.** It shows real scanner results for a small, made-up vulnerable project. Scans, LLM explanations, and agent patches need a local installation with Neo4j and Ollama.
 
 **Live Demo**
-- Dashboard: https://huggingface.co/spaces/MKR-24/VulnGraph
-- API: https://vulngraph-api.onrender.com
-- API Docs: https://vulngraph-api.onrender.com/docs
+- Dashboard: hosted on Streamlit Community Cloud (link to be added after the first deployment)
 
 ---
 
@@ -109,8 +107,8 @@ cp .env.example .env
 `.env`:
 ```
 NEO4J_URI=bolt://localhost:7687
-NEO4J_USER=PLACEHOLDER
-NEO4J_PASSWORD=PLACEHOLDER
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=vulngraph123
 OLLAMA_URL=http://localhost:11434
 OLLAMA_MODEL=llama3.2:3b
 ```
@@ -198,7 +196,24 @@ Available tools: `query_attack_graph`, `search_knowledge_base`, `get_file_contex
 
 ---
 
-## Public Demo and API Access
+## Public Demo
+
+The dashboard runs on [Streamlit Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud) from `main`, with entrypoint `app/main.py`. It installs only `app/requirements.txt` and needs no secrets: without `NEO4J_URI` the dashboard starts in read-only demo mode and shows `app/demo_data.json`. New commits on `main` are deployed automatically.
+
+To replace the hand-written example texts with real output from your own model:
+
+```bash
+ollama pull llama3.2:3b
+python app/demo.py --llm
+```
+
+Read the result, then commit `app/demo_data.json`. Each text is labelled with the model that wrote it. `python app/demo.py` scans the sample project again and restores the hand-written texts.
+
+---
+
+## API Access
+
+The API is not hosted publicly. If you deploy it, it protects itself:
 
 | Caller | Read endpoints | Actions (`/scan`, `/scan/status`, `/scan/repo`, `/explain`, `/agent/fix`, `/sbom`) |
 |--------|----------------|---------|
@@ -211,14 +226,12 @@ A public server without a key is locked, not open. The `X-VulnGraph-Data` respon
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `VULNGRAPH_API_KEY` | not set | API: key that unlocks live data and actions. Create one with `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
-| `VULNGRAPH_ALLOWED_ORIGINS` | local dashboard and the Hugging Face Space | API: comma-separated websites whose pages may call the API |
+| `VULNGRAPH_ALLOWED_ORIGINS` | local dashboard | API: comma-separated websites whose pages may call the API |
 | `VULNGRAPH_SCANS_PER_HOUR` | `6` | API: scan limit |
 | `VULNGRAPH_MAX_CLONE_MB` | `200` | API: largest repository `/scan/repo` will clone |
-| `VULNGRAPH_DEMO` | `true` in the Dockerfile | Dashboard: show only sample data and disable scans and patches |
+| `VULNGRAPH_DEMO` | on, unless `NEO4J_URI` is set | Dashboard: show only sample data and disable scans and patches |
 
 Behind a reverse proxy of your own, always set `VULNGRAPH_API_KEY`.
-
-The sample data is in `app/demo_data.json`. `python app/demo.py` regenerates it by scanning a generated project with the real scanners. Its explanations are hand-written, not LLM output.
 
 ---
 
@@ -289,7 +302,7 @@ Model comparison results:
 | Agent | Deterministic 5-step pipeline |
 | MCP | Model Context Protocol (Anthropic) |
 | CI/CD | GitHub Actions |
-| Deployment | Render, Hugging Face Spaces |
+| Deployment | Streamlit Community Cloud |
 
 ---
 

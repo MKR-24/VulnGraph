@@ -24,7 +24,7 @@ load_dotenv()
 API_KEY = os.getenv("VULNGRAPH_API_KEY", "").strip()
 ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in os.getenv(
     "VULNGRAPH_ALLOWED_ORIGINS",
-    "http://localhost:8501,http://127.0.0.1:8501,https://mkr-24-vulngraph.hf.space"
+    "http://localhost:8501,http://127.0.0.1:8501"
 ).split(",") if o.strip()]
 SCANS_PER_HOUR = int(os.getenv("VULNGRAPH_SCANS_PER_HOUR", "6"))
 

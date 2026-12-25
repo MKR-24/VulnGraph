@@ -5,10 +5,13 @@ Writes a small, deliberately vulnerable project to a temporary folder, scans it 
 real Gitleaks, Trivy and Bandit, and saves the findings. No data comes from Neo4j or from
 this repository, so nothing private can end up in the public demo.
 
-The explanations are hand-written and labelled as such; they are not LLM output.
+The explanations and patches start out hand-written and are labelled as such. With --llm they
+are replaced by the output of your local Ollama model and labelled with the model name.
 
-Run with: python app/demo.py
+    python app/demo.py          scan the sample project again (hand-written texts)
+    python app/demo.py --llm    keep the findings, generate the texts with Ollama
 """
+import argparse
 import json
 import random
 import re
@@ -16,11 +19,9 @@ import string
 import tempfile
 from pathlib import Path
 
+from sample_data import DEMO_DATA_PATH as OUTPUT, HAND_WRITTEN
 from scanner import run_scanners
 from schemas import parse_bandit_findings, parse_gitleaks_findings, parse_trivy_results
-
-OUTPUT = Path(__file__).parent / "demo_data.json"
-EXPLAINED_BY = "hand-written sample"
 
 def _fake(length: int, alphabet: str) -> str:
     # Built at runtime so that no token-shaped string is ever committed
@@ -84,6 +85,35 @@ EXPLANATIONS = {
                        "Upgrade to PyYAML 5.4 or later and parse with yaml.safe_load."),
 }
 
+# finding id -> (patch_description, patched_code, explanation)
+PATCHES = {
+    "B608": ("Pass the customer name as a query parameter.",
+             '''def find_orders(db_path, customer):
+    conn = sqlite3.connect(db_path)
+    query = "SELECT * FROM orders WHERE customer = ?"
+    return conn.execute(query, (customer,)).fetchall()''',
+             "The database driver treats the value as data, so it can no longer change the query."),
+    "B324": ("Hash passwords with scrypt and a random salt.",
+             '''import hashlib
+import os
+
+
+def hash_password(password):
+    salt = os.urandom(16)
+    digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=5)
+    return salt.hex() + ":" + digest.hex()''',
+             "Scrypt is slow by design and the salt makes every hash unique. Existing hashes must be migrated."),
+    "B602": ("Run tar directly, without a shell.",
+             '''def archive(folder):
+    subprocess.run(["tar", "czf", "report.tgz", "--", folder], check=True)''',
+             "Without a shell, special characters in the folder name are never interpreted."),
+    "B301": ("Store reports as JSON.",
+             '''def load_report(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)''',
+             "JSON holds only data, so loading a file cannot run code. Existing reports must be converted."),
+}
+
 def build() -> dict:
     with tempfile.TemporaryDirectory(prefix="sample-shop-") as tmp:
         root = Path(tmp).resolve()
@@ -114,19 +144,65 @@ def build() -> dict:
             # Matched text is left out for secrets, and Bandit quotes hardcoded passwords in its message
             "text": "" if is_secret else re.sub(r"(password: )'.*'", r"\1'***'", f.title or f.text),
             "cwe": f.cwe or ("CWE-798" if is_secret else None),
-            "explanation": None, "why_dangerous": None, "fix": None, "llm_model": None,
+            "explanation": None, "why_dangerous": None, "fix": None, "llm_model": None, "patch": None,
         })
         if f.line_number:
             entry["lines"].append(f.line_number)
         if f.finding_id in EXPLANATIONS:
-            entry.update(zip(("explanation", "why_dangerous", "fix"), EXPLANATIONS[f.finding_id]), llm_model=EXPLAINED_BY)
+            entry.update(zip(("explanation", "why_dangerous", "fix"), EXPLANATIONS[f.finding_id]), llm_model=HAND_WRITTEN)
+        if f.finding_id in PATCHES:
+            entry["patch"] = dict(zip(("patch_description", "patched_code", "explanation"), PATCHES[f.finding_id]), made_by=HAND_WRITTEN)
 
     order = ["SECRET", "CRITICAL", "HIGH", "MEDIUM", "LOW"]
     ranked = sorted(findings.values(), key=lambda x: (
         x["explanation"] is None, order.index(x["severity"]) if x["severity"] in order else 9, x["file"], x["id"]))
     return {"source": "static_demo", "project": "sample-shop", "files": sorted(SAMPLE_PROJECT), "findings": ranked}
 
+def add_llm_output(data: dict) -> None:
+    """
+    Replace explanations and patches with output from the local Ollama model.
+    A text is relabelled only when the model really produced it; on failure the old one stays.
+    """
+    import llm
+    from tools import generate_patch
+    if not llm.check_ollama_health():
+        raise SystemExit(f"Start Ollama first and run: ollama pull {llm.OLLAMA_MODEL}")
+
+    findings, failed = data["findings"], []
+    for i, f in enumerate(findings, 1):
+        print(f"[{i}/{len(findings)}] {f['id']}", flush=True)
+        line = f["lines"][0] if f["lines"] else 0
+        node = {**f, "rule": f["id"], "line": line}
+        answer = llm.call_ollama(llm.build_prompt(node, f["type"]))
+        texts = {k: llm._to_str((answer or {}).get(k)).strip() for k in ("explanation", "why_dangerous", "fix")}
+        if all(texts.values()):
+            f.update(texts, llm_model=llm.OLLAMA_MODEL)
+        else:
+            failed.append(f"{f['id']} explanation")
+
+        # Same scope as the hand-written patches: code findings, not secrets or dependency versions
+        if f["id"] not in PATCHES:
+            continue
+        code = SAMPLE_PROJECT[f["file"]].splitlines()
+        snippet = "\n".join(f"{'>>>' if n == line else '   '}{n:4d} | {text}" for n, text in enumerate(code, 1))
+        result = generate_patch(f["file"], line, f["id"], snippet, f["text"])
+        patch = {k: llm._to_str(result.metadata.get("patch", {}).get(k)).strip()
+                 for k in ("patch_description", "patched_code", "explanation")}
+        if all(patch.values()):
+            f["patch"] = {**patch, "made_by": llm.OLLAMA_MODEL}
+        else:
+            failed.append(f"{f['id']} patch")
+    if failed:
+        print(f"Kept the previous text for: {', '.join(failed)}. Run the command again to retry.")
+
 if __name__ == "__main__":
-    data = build()
+    parser = argparse.ArgumentParser(description="Regenerate the public demo data")
+    parser.add_argument("--llm", action="store_true", help="generate explanations and patches with Ollama")
+    if parser.parse_args().llm:
+        data = json.loads(OUTPUT.read_text(encoding="utf-8"))
+        add_llm_output(data)
+        print("Read the generated texts before publishing them. Small models make mistakes.")
+    else:
+        data = build()
     OUTPUT.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {len(data['findings'])} findings to {OUTPUT}")
