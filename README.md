@@ -357,11 +357,17 @@ Before hybrid RAG, B404 retrieval returned unrelated crypto documents (B304 at 3
 
 Knowledge base: 120 documents — 26 CWE definitions, 10 OWASP Top 10 (2025), 84 Bandit rules
 
-## Known Security Issues
+## Accepted Security Findings
+
+The Security Scan fails on any critical CVE except the reviewed exceptions in [`.trivyignore.yaml`](.trivyignore.yaml).
 
 | CVE | Package | Severity | Status |
 |-----|---------|----------|--------|
-| CVE-2026-45829 | chromadb 1.5.9 | CRITICAL (CVSS 10.0) | No fix available — affects all versions 1.0.0-1.5.9 |
+| CVE-2026-45829 | chromadb 1.5.9 | CRITICAL | No fix available. Accepted until 2027-03-25 |
+| CVE-2026-45833 | chromadb 1.5.9 | CRITICAL | No fix available. Accepted until 2027-03-25 |
 
-**CVE-2026-45829** is a pre-authentication RCE in ChromaDB's FastAPI server. VulnGraph uses ChromaDB locally for the RAG pipeline — it is not exposed to external network traffic in the default configuration. Do not expose the ChromaDB port (8000) to the internet.
-That's why The GitHub Actions security scan workflow actively detects this CVE on every push, demonstrating the CI pipeline is working correctly. The workflow intentionally fails until an official fix is released.
+**Why they are accepted:** both flaws are in ChromaDB's HTTP server, which can be told to load a malicious model. VulnGraph never runs that server. It uses ChromaDB inside its own process, with one fixed model and no `trust_remote_code`. The advisories do not discuss this kind of use; the conclusion comes from reviewing the code.
+
+**When this stops being true:** if you run ChromaDB as a server, let users choose the model or collection settings, or use a `data/chroma` folder from someone you don't trust.
+
+Each exception covers one CVE in this exact version. The scan fails again when it expires or when `chromadb` is upgraded, so it has to be reviewed.
