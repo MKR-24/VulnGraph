@@ -1,0 +1,34 @@
+# Accepted findings for the Security Scan workflow.
+# Each entry covers one CVE in one exact package version and expires on its own. After that
+# date, or after a chromadb upgrade, the scan fails again until someone reviews it.
+#
+# Reviewed 2026-12-25 against chromadb 1.5.9.
+#
+# The flaw behind both: the ChromaDB HTTP server builds an embedding model from settings in the
+# request, so an attacker can make it load a model that runs code (trust_remote_code).
+#
+# Not reachable here because app/rag.py:
+#   - uses chromadb.PersistentClient in-process and never starts or connects to a ChromaDB server
+#   - always loads the same model by fixed name (EMBED_MODEL) and never sets trust_remote_code
+#   - passes only search text and filters from callers, never collection settings
+#
+# No longer valid if any of these change:
+#   - a ChromaDB server is run, or the client is switched to HttpClient
+#   - a model name or collection setting comes from user input
+#   - trust_remote_code is enabled
+#   - data/chroma comes from someone else, since a collection also stores its model settings
+vulnerabilities:
+  - id: CVE-2026-45829
+    purls:
+      - "pkg:pypi/chromadb@1.5.9"
+    expired_at: 2027-03-25
+    statement: >-
+      Needs an attacker to call the create-collection endpoint of a ChromaDB Python server.
+      VulnGraph never runs that server.
+  - id: CVE-2026-45833
+    purls:
+      - "pkg:pypi/chromadb@1.5.9"
+    expired_at: 2027-03-25
+    statement: >-
+      Needs a logged-in attacker to call the update-collection endpoint of a ChromaDB Python server.
+      VulnGraph never runs that server and has no way to update collection settings.
