@@ -115,14 +115,16 @@ def read_lines(full_path: Path) -> list[str]:
     encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
     return raw.decode(encoding, errors="replace").splitlines()
 
-def find_package_line(file_path: str, pkg_name: str) -> Optional[int]:
+def package_line(lines: list[str], pkg_name: str) -> Optional[int]:
     """Line where a dependency is declared. Trivy reports the package but not the line."""
     pattern = re.compile(rf"(?<![\w.-]){re.escape(pkg_name)}(?![\w-])", re.IGNORECASE)
+    return next((i for i, line in enumerate(lines, start=1) if pattern.search(line)), None)
+
+def find_package_line(file_path: str, pkg_name: str) -> Optional[int]:
     try:
-        lines = read_lines(resolve_project_file(file_path, BASE_DIR))
+        return package_line(read_lines(resolve_project_file(file_path, BASE_DIR)), pkg_name)
     except OSError:
         return None
-    return next((i for i, line in enumerate(lines, start=1) if pattern.search(line)), None)
 
 def get_file_context(
     file_path: str,

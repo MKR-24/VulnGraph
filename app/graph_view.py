@@ -1,14 +1,14 @@
 """
-graph_view.py - The attack graph: files on the left, linked to the findings in them
+graph_view.py - The attack graph: files on the left, linked to the fixes or findings in them
 
-A Streamlit component. Rows are ordered so that links cross as little as possible,
-and clicking a finding reports its node id back to Python.
+A Streamlit component. Clicking an item, or moving to it with the arrow keys, reports its id back to Python.
 """
 from collections.abc import Callable
 
 import streamlit as st
 
-from ui import SEVERITY_COLORS, SEVERITY_LABELS, plain_title, severity_rank
+from fixes import PRIORITY
+from ui import SEVERITY_COLORS, SEVERITY_LABELS
 
 _HTML = """
 <div class="graph" role="group">
@@ -221,13 +221,28 @@ export default function (component) {
   }
 
   // Assigned on every run so that the handlers always use the current setTriggerValue
+  const buttons = [...state.findings.values()]
   for (const [id, button] of state.findings) {
+    button.onkeydown = (event) => {
+      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
+      const next = step && buttons[buttons.indexOf(button) + step]
+      if (!step) return
+      event.preventDefault()
+      if (!next) return
+      next.focus()
+      const nextId = [...state.findings].find(([, b]) => b === next)[0]
+      select(nextId)
+      // Holding the key down should load only the item it stops on
+      clearTimeout(state.timer)
+      state.timer = setTimeout(() => setTriggerValue("picked", nextId), 200)
+    }
     button.onclick = () => {
+      clearTimeout(state.timer)
       select(id)
       setTriggerValue("picked", id)
-      // On narrow screens the details sit above the graph
+      // On narrow screens the details sit below the list
       const details = document.querySelector(".st-key-finding_detail")
-      if (details && details.getBoundingClientRect().bottom < 80) {
+      if (details && details.getBoundingClientRect().top > innerHeight * 0.6) {
         const calm = matchMedia("(prefers-reduced-motion: reduce)").matches
         details.scrollIntoView({ block: "start", behavior: calm ? "auto" : "smooth" })
       }
@@ -245,40 +260,53 @@ export default function (component) {
 _component = st.components.v2.component("attack_graph", html=_HTML, css=_CSS, js=_JS)
 
 
-def attack_graph(findings: list[dict], selected: str | None, *, key: str, on_pick: Callable[[], None]):
+def attack_graph(items: list[dict], selected: str | None, *, key: str, on_pick: Callable[[], None]):
     """
-    findings: one row per file and finding; rows of the same finding share a node_id.
-    The picked node id is in st.session_state[key].picked while on_pick runs.
+    items: fixes or findings from fixes.py, drawn in the given order.
+    The picked item's id is in st.session_state[key].picked while on_pick runs.
     """
-    nodes, files = {}, {}
-    for f in findings:
-        nodes.setdefault(f["node_id"], {"row": f, "files": []})["files"].append(f["file"])
-        files.setdefault(f["file"], []).append(f)
+    counts = {}
+    for item in items:
+        for file in item["files"]:
+            counts[file] = counts.get(file, 0) + 1
 
-    # Files with the most severe findings first, and each finding next to the files it is in
-    paths = sorted(files, key=lambda p: (min(severity_rank(f) for f in files[p]), -len(files[p]), p))
-    position = {path: i for i, path in enumerate(paths)}
-    ordered = sorted(nodes.items(), key=lambda kv: (
-        sum(position[p] for p in kv[1]["files"]) / len(kv[1]["files"]), severity_rank(kv[1]["row"]), kv[0]))
+    names = [p.split("/")[-1] for p in counts]
+
+    def code(item):
+        if item["kind"] in ("secret", "package"):
+            return f"{item['findings']} finding{'' if item['findings'] == 1 else 's'}"
+        return item["rows"][0]["id"]
 
     _component(
         key=key,
         data={
             "files": [{
                 "path": p,
-                "name": p.split("/")[-1] or p,
-                "count": f"{len(files[p])} finding{'' if len(files[p]) == 1 else 's'}",
-            } for p in paths],
+                "name": p if names.count(p.split("/")[-1]) > 1 else p.split("/")[-1],
+                "count": f"{n} {'item' if n == 1 else 'items'}",
+            } for p, n in counts.items()],
             "findings": [{
-                "id": node_id,
-                "title": plain_title(node["row"]),
-                "code": node["row"]["id"],
-                "severity": SEVERITY_LABELS.get(node["row"]["severity"], "Unknown"),
-                "color": SEVERITY_COLORS.get(node["row"]["severity"], SEVERITY_COLORS["UNKNOWN"]),
-                "secret": node["row"]["type"] == "Secret",
-                "files": list(dict.fromkeys(node["files"])),
-            } for node_id, node in ordered],
+                "id": item["id"],
+                "title": item["title"],
+                "code": code(item),
+                "severity": SEVERITY_LABELS[item["severity"]],
+                "color": SEVERITY_COLORS[item["severity"]],
+                "secret": item["severity"] == "SECRET",
+                "files": item["files"],
+            } for item in items],
             "selected": selected,
         },
         on_picked_change=on_pick,
     )
+
+
+def by_file(items: list[dict]) -> list[dict]:
+    """Order in which links cross little: files with the most severe items first, items next to their files."""
+    files = {}
+    for item in items:
+        for file in item["files"]:
+            files.setdefault(file, []).append(PRIORITY.index(item["severity"]))
+    ranked = sorted(files, key=lambda f: (min(files[f]), -len(files[f]), f))
+    position = {file: i for i, file in enumerate(ranked)}
+    return sorted(items, key=lambda i: (
+        sum(position[f] for f in i["files"]) / len(i["files"]), PRIORITY.index(i["severity"]), i["id"]))
