@@ -1,21 +1,28 @@
 # Accepted findings for the Security Scan workflow.
 # Each entry covers one CVE in one exact package version and expires on its own. After that
-# date, or after a chromadb upgrade, the scan fails again until someone reviews it.
+# date, or after a chromadb upgrade, the CVE is reported again, and a critical one fails the scan.
 #
-# Reviewed 2026-12-25 against chromadb 1.5.9.
+# Reviewed 2026-12-25 (CVE-2026-45829, CVE-2026-45833) and 2026-12-26 (CVE-2026-45830,
+# CVE-2026-45831) against chromadb 1.5.9.
 #
-# The flaw behind both: the ChromaDB HTTP server builds an embedding model from settings in the
-# request, so an attacker can make it load a model that runs code (trust_remote_code).
+# CVE-2026-45829 and CVE-2026-45833: the ChromaDB HTTP server builds an embedding model from
+# settings in the request, so an attacker can make it load a model that runs code
+# (trust_remote_code).
+#
+# CVE-2026-45830 and CVE-2026-45831: a logged-in user can reach collections that belong to
+# another tenant, because the tenant is not checked.
 #
 # Not reachable here because app/rag.py:
 #   - uses chromadb.PersistentClient in-process and never starts or connects to a ChromaDB server
 #   - always loads the same model by fixed name (EMBED_MODEL) and never sets trust_remote_code
 #   - passes only search text and filters from callers, never collection settings
+#   - has one local collection, with no ChromaDB logins, roles or separate tenants
 #
 # No longer valid if any of these change:
 #   - a ChromaDB server is run, or the client is switched to HttpClient
 #   - a model name or collection setting comes from user input
 #   - trust_remote_code is enabled
+#   - several users or tenants share one ChromaDB database
 #   - data/chroma comes from someone else, since a collection also stores its model settings
 vulnerabilities:
   - id: CVE-2026-45829
@@ -32,3 +39,17 @@ vulnerabilities:
     statement: >-
       Needs a logged-in attacker to call the update-collection endpoint of a ChromaDB Python server.
       VulnGraph never runs that server and has no way to update collection settings.
+  - id: CVE-2026-45830
+    purls:
+      - "pkg:pypi/chromadb@1.5.9"
+    expired_at: 2027-03-25
+    statement: >-
+      Needs a logged-in ChromaDB user and another tenant's collection to reach.
+      VulnGraph has no ChromaDB users and only one tenant.
+  - id: CVE-2026-45831
+    purls:
+      - "pkg:pypi/chromadb@1.5.9"
+    expired_at: 2027-03-25
+    statement: >-
+      Affects ChromaDB's role-based access control (SimpleRBACAuthorizationProvider).
+      VulnGraph never configures it.

@@ -378,9 +378,11 @@ The Security Scan fails on any critical CVE except the reviewed exceptions in [`
 |-----|---------|----------|--------|
 | CVE-2026-45829 | chromadb 1.5.9 | CRITICAL | No fix available. Accepted until 2027-03-25 |
 | CVE-2026-45833 | chromadb 1.5.9 | CRITICAL | No fix available. Accepted until 2027-03-25 |
+| CVE-2026-45830 | chromadb 1.5.9 | HIGH | No fix available. Accepted until 2027-03-25 |
+| CVE-2026-45831 | chromadb 1.5.9 | HIGH | No fix available. Accepted until 2027-03-25 |
 
-**Why they are accepted:** both flaws are in ChromaDB's HTTP server, which can be told to load a malicious model. VulnGraph never runs that server. It uses ChromaDB inside its own process, with one fixed model and no `trust_remote_code`. The advisories do not discuss this kind of use; the conclusion comes from reviewing the code.
+**Why they are accepted:** the two critical flaws are in ChromaDB's HTTP server, which can be told to load a malicious model. The two high ones let a logged-in user reach another tenant's data. VulnGraph never runs that server and has no ChromaDB users or tenants to separate. It uses ChromaDB inside its own process, with one fixed model and no `trust_remote_code`. The advisories do not discuss this kind of use; the conclusion comes from reviewing the code.
 
-**When this stops being true:** if you run ChromaDB as a server, let users choose the model or collection settings, or use a `data/chroma` folder from someone you don't trust.
+**When this stops being true:** if you run ChromaDB as a server, share one ChromaDB database between users, let users choose the model or collection settings, or use a `data/chroma` folder from someone you don't trust.
 
-Each exception covers one CVE in this exact version. The scan fails again when it expires or when `chromadb` is upgraded, so it has to be reviewed.
+Each exception covers one CVE in this exact version. When it expires or `chromadb` is upgraded, the CVE is reported again, and the critical ones fail the scan until someone reviews them.

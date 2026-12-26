@@ -32,7 +32,7 @@ _CSS = """
 .vg-preview b { margin-right: 8px; padding: 2px 10px; border-radius: 4px; background: #e6f0f1; color: #10262e; font-weight: 600; }
 .vg-needs { padding: 20px 24px; border: 1px solid #2c4c58; border-radius: 8px; }
 .vg-needs h2 { font-size: 1.1875rem; padding: 0; margin: 0 0 8px; }
-.vg-needs ul { list-style: none; margin: 0; padding: 0; }
+.vg-needs ul { list-style: none; margin: 0; padding: 0 !important; }
 .vg-needs li { display: grid; grid-template-columns: 1.5rem auto 1fr; column-gap: 0; margin: 0; padding: 10px 0; line-height: 1.5; }
 .vg-needs li + li { border-top: 1px solid #2c4c58; }
 .vg-needs span { grid-column: 2 / 4; color: #a3bac1; }
@@ -48,7 +48,7 @@ _CSS = """
 .vg-detail h2 { font-size: 1.375rem; line-height: 1.3; padding: 0; margin: 10px 0 12px; text-wrap: balance; }
 .vg-detail h3 { font-size: 1rem; line-height: 1.4; padding: 0; margin: 18px 0 4px; }
 .vg-detail p { margin: 0; line-height: 1.55; }
-.vg-detail dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0; }
+.vg-detail dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0; padding: 0 !important; }  /* Streamlit indents lists */
 .vg-detail dt { color: #a3bac1; font-weight: 400; }
 .vg-detail dd { margin: 0; }
 .vg-detail .vg-source { margin-top: 18px; font-size: 0.875rem; color: #a3bac1; }
@@ -59,7 +59,7 @@ _CSS = """
 .vg-detail .vg-fix h3 { margin-top: 0; }
 .vg-fix ol { margin: 0; padding-left: 1.25rem; }
 .vg-fix li { margin: 0 0 4px; line-height: 1.5; }
-.vg-covered { list-style: none; margin: 0; padding: 0; }
+.vg-covered { list-style: none; margin: 0; padding: 0 !important; }
 .vg-covered > li { margin: 0; padding: 8px 0; border-top: 1px solid #2c4c58; }
 .vg-covered .t i { display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; }
 .vg-covered .t i.secret { border-radius: 1px; transform: rotate(45deg) scale(0.85); }
@@ -75,7 +75,7 @@ _CSS = """
 /* The theme's blue is too dark for text */
 :is([data-testid="stBaseButton-segmented_controlActive"], [data-testid="stBaseButton-pillsActive"]) { color: #e6f0f1; background: #234552; }
 
-.vg-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 24px 32px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.vg-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 24px 32px; margin: 0; padding: 0 !important; list-style: none; counter-reset: step; }
 .vg-steps li { counter-increment: step; margin: 0; }
 .vg-steps h3 { font-size: 1.0625rem; padding: 0; margin: 0 0 4px; }
 .vg-steps h3::before { content: counter(step) ". "; }
