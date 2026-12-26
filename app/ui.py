@@ -26,6 +26,19 @@ _CSS = """
 [data-testid="stMainBlockContainer"] { padding-top: 4.75rem; padding-bottom: 4rem; }
 [data-testid="stMain"] a { color: #7fd0e6; }
 
+.vg-intro { max-width: 46ch; margin: 0; font-size: 1.1875rem; line-height: 1.5; text-wrap: pretty; }
+.vg-lede code { overflow-wrap: anywhere; }
+.vg-preview { margin: 0; color: #a3bac1; }
+.vg-preview b { margin-right: 8px; padding: 2px 10px; border-radius: 4px; background: #e6f0f1; color: #10262e; font-weight: 600; }
+.vg-needs { padding: 20px 24px; border: 1px solid #2c4c58; border-radius: 8px; }
+.vg-needs h2 { font-size: 1.1875rem; padding: 0; margin: 0 0 8px; }
+.vg-needs ul { list-style: none; margin: 0; padding: 0; }
+.vg-needs li { display: grid; grid-template-columns: 1.5rem auto 1fr; column-gap: 0; margin: 0; padding: 10px 0; line-height: 1.5; }
+.vg-needs li + li { border-top: 1px solid #2c4c58; }
+.vg-needs span { grid-column: 2 / 4; color: #a3bac1; }
+.vg-needs i { font-style: normal; }
+.vg-needs .ok i { color: #58b6a6; }
+.vg-needs .missing i { color: #f0d06a; }
 .vg-lede { max-width: 125ch; color: #a3bac1; margin: 0; }
 .vg-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0; color: #a3bac1; }
 .vg-notice b { padding: 2px 10px; border-radius: 4px; background: #e6f0f1; color: #10262e; font-weight: 600; }
@@ -157,6 +170,15 @@ def rule_link(row: dict) -> str:
         if row["id"].startswith(pattern):
             return f'<a href="{url}{finding_id}" target="_blank" rel="noopener">{finding_id}</a>'
     return f"<code>{finding_id}</code>"
+
+
+def checklist(title: str, entries: list[tuple[bool, str, str]], optional: str = ""):
+    """entries: (is it there, name, HTML with what to do if not). The optional one is no problem when missing."""
+    rows = "".join(
+        f'<li class="{"ok" if ok else "" if name == optional else "missing"}"><i aria-hidden="true">'
+        f'{"✓" if ok else "–" if name == optional else "!"}</i><b>{esc(name)}</b>{"&nbsp;(optional)" if name == optional else ""}'
+        f"<span>{'Ready' if ok else hint}</span></li>" for ok, name, hint in entries)
+    st.html(f'<div class="vg-needs"><h2>{esc(title)}</h2><ul>{rows}</ul></div>')
 
 
 def severity_mark(severity: str) -> str:

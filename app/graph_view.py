@@ -23,7 +23,7 @@ _CSS = """
   --row: 32px;
   position: relative;
   display: grid;
-  grid-template-columns: minmax(96px, 21%) minmax(36px, 15%) minmax(0, 1fr);
+  grid-template-columns: minmax(144px, 21%) minmax(36px, 15%) minmax(0, 1fr);
   font-family: var(--st-font);
   font-size: 0.9375rem;
   color: var(--st-text-color);
@@ -60,8 +60,8 @@ path {
   align-items: center;
   column-gap: 10px;
   width: 100%;
-  height: var(--row);
-  padding: 0 10px 0 0;
+  min-height: var(--row);
+  padding: 5px 10px 5px 0;
   border: 0;
   border-radius: 16px 4px 4px 16px;
   background: none;
@@ -76,7 +76,14 @@ path {
 .finding:focus-visible { outline: 2px solid var(--st-link-color); outline-offset: -2px; }
 .mark { width: 12px; height: 12px; margin-left: 1px; border-radius: 50%; }
 .mark.secret { border-radius: 1px; transform: rotate(45deg) scale(0.85); }
-.title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
 .exploited { margin-right: 8px; padding: 1px 7px; border-radius: 4px; background: #e6f0f1; color: #10262e; font-size: 0.75rem; font-weight: 600; }
 .id { font-family: var(--st-code-font); font-size: 0.8125rem; color: #a3bac1; white-space: nowrap; }
 .severity { font-size: 0.8125rem; color: #a3bac1; }
@@ -149,7 +156,9 @@ export default function (component) {
     const middle = (el) => { const r = el.getBoundingClientRect(); return r.top - box.top + r.height / 2 }
     const wanted = [...state.files].map(([id, el]) => {
       const ys = state.links.filter((l) => l.file === id).map((l) => middle(state.findings.get(l.finding)))
-      return { id, el, height: el.offsetHeight, y: ys.reduce((a, b) => a + b, 0) / ys.length }
+      // In a list by urgency, a file belongs next to its most urgent item
+      const y = data.byUrgency ? Math.min(...ys) : ys.reduce((a, b) => a + b, 0) / ys.length
+      return { id, el, height: el.offsetHeight, y }
     }).sort((a, b) => a.y - b.y)
     let edge = 0
     for (const f of wanted) {
@@ -187,7 +196,7 @@ export default function (component) {
     for (const file of data.files) {
       const item = make("li", "file")
       item.title = file.path
-      item.append(make("b", "", file.name), make("span", "", file.count))
+      item.append(make("b", "", file.name.replace(/[/_.-]+(?=.)/g, "$&\u200b")), make("span", "", file.count))
       item.onmouseenter = () => highlight(file.path)
       item.onmouseleave = () => highlight(state.selected)
       fileList.append(item)
@@ -264,9 +273,10 @@ export default function (component) {
 _component = st.components.v2.component("attack_graph", html=_HTML, css=_CSS, js=_JS)
 
 
-def attack_graph(items: list[dict], selected: str | None, *, key: str, on_pick: Callable[[], None]):
+def attack_graph(items: list[dict], selected: str | None, *, key: str, on_pick: Callable[[], None],
+                 by_urgency: bool = True):
     """
-    items: fixes or findings from fixes.py, drawn in the given order.
+    items: fixes or findings from fixes.py, drawn in the given order. by_urgency says if that is their urgency.
     The picked item's id is in st.session_state[key].picked while on_pick runs.
     """
     counts = {}
@@ -300,6 +310,7 @@ def attack_graph(items: list[dict], selected: str | None, *, key: str, on_pick: 
                 "files": item["files"],
             } for item in items],
             "selected": selected,
+            "byUrgency": by_urgency,
         },
         on_picked_change=on_pick,
     )

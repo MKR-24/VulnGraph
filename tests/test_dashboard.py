@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import streamlit as st
+from streamlit.util import calc_md5
 from streamlit.testing.v1 import AppTest
 
 APP = Path(__file__).parent.parent / "app"
@@ -16,13 +17,21 @@ import triage
 
 
 @pytest.fixture
-def demo(monkeypatch):
+def stubbed(monkeypatch):
     monkeypatch.setattr(sample_data, "DEMO_MODE", True)
     # AppTest can't mount custom components
     monkeypatch.setattr(graph_view, "_component", lambda **kwargs: None)
     # AppTest can't rerun a page with a single-choice segmented control. The app reads its value from the session.
     monkeypatch.setattr(st, "segmented_control", lambda *args, **kwargs: None)
-    return AppTest.from_file(str(APP / "main.py"), default_timeout=30).run()
+
+@pytest.fixture
+def demo(stubbed):
+    return open_findings(AppTest.from_file(str(APP / "main.py"), default_timeout=30))
+
+def open_findings(app):
+    # AppTest.switch_page() only knows pages that are files
+    app._page_hash = calc_md5("findings")
+    return app.run()
 
 def html_of(app):
     return " ".join(e.proto.body for e in app.get("html"))
@@ -31,6 +40,52 @@ def test_demo_is_labelled_and_offers_no_actions(demo):
     assert not demo.exception
     assert "Read-only demo" in html_of(demo) and "made-up" in html_of(demo)
     assert not {b.label for b in demo.button} & {"Run full scan", "Explain findings", "Draft a patch"}
+
+def test_first_visit_starts_with_what_the_tool_does(stubbed):
+    app = AppTest.from_file(str(APP / "main.py"), default_timeout=30).run()
+    assert not app.exception and app.title[0].value == "Know what to fix first"
+    assert "read-only" in html_of(app) and "Sample" in html_of(app)
+    assert [b.label for b in app.button] == ["Open the sample results"]
+    app.button[0].click().run()
+    assert not app.exception and app.title[0].value.startswith("10 things to fix")
+
+def test_picking_a_sample_opens_it(stubbed):
+    app = AppTest.from_file(str(APP / "main.py"), default_timeout=30).run()
+    app.session_state["preview_pick"] = "code:bandit:B602"
+    app.run()
+    assert not app.exception and "Command run through a shell" in html_of(app)
+
+class Neo4j:
+    """main.py is executed anew by AppTest, so a database is faked at the driver."""
+    def __init__(self, files):
+        self.files = files
+    def session(self):
+        return self
+    def __enter__(self):
+        return self
+    def __exit__(self, *_):
+        pass
+    def run(self, query, **_):
+        stats = {"files": self.files, "vulns": 0, "secrets": 0, "high_critical": 0}
+        return type("Result", (list,), {"single": lambda _: stats})()
+
+def local_app(monkeypatch, files):
+    import neo4j
+    monkeypatch.setattr(sample_data, "DEMO_MODE", False)
+    monkeypatch.setattr(neo4j.GraphDatabase, "driver", lambda *args, **kwargs: Neo4j(files))
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    return AppTest.from_file(str(APP / "main.py"), default_timeout=30).run()
+
+def test_local_start_without_a_scan_shows_what_is_needed(stubbed, monkeypatch):
+    app = local_app(monkeypatch, files=0)
+    assert not app.exception and app.title[0].value == "Run your first scan"
+    assert "What a scan needs" in html_of(app) and "Sample" not in html_of(app)
+    assert [b.label for b in app.button] == ["Run your first scan"]
+
+def test_local_start_with_results_goes_to_the_findings(stubbed, monkeypatch):
+    app = local_app(monkeypatch, files=3)
+    assert not app.exception and "Run full scan" in [b.label for b in app.button]
 
 def test_headline_counts_fixes(demo):
     items = fixes.as_fixes(sample_data.get_findings())

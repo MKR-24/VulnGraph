@@ -1,5 +1,6 @@
 import csv
 import io
+import shutil
 from datetime import datetime, timedelta, timezone
 import streamlit as st
 from neo4j import GraphDatabase
@@ -240,13 +241,13 @@ def ollama_status():
 
 # Actions, only offered on a local installation
 
-def scan_button():
-    if st.button("Run full scan", type="primary", icon=":material/radar:"):
+def scan_button(label: str = "Run full scan", disabled: bool = False):
+    if st.button(label, disabled=disabled, type="primary", icon=":material/radar:"):
         try:
             with st.spinner("Running Gitleaks, Trivy and Bandit"):
                 findings, errors = clear_and_load_data()
             st.session_state["scan_result"] = ({k: len(v) for k, v in findings.items()}, errors)
-            st.rerun()
+            st.switch_page(PAGES["findings"])
         except Exception as e:
             st.session_state["scan_error"] = str(e)
 
@@ -545,37 +546,106 @@ def render_findings(live: bool):
         if view == "table":
             findings_table(items)
         else:
-            attack_graph(items, item["id"], key=f"graph_{view}", on_pick=lambda: pick_in_graph(f"graph_{view}"))
+            attack_graph(items, item["id"], key=f"graph_{view}", on_pick=lambda: pick_in_graph(f"graph_{view}"),
+                         by_urgency=view == "fixes")
     with detail_col:
         render_detail(item, items, findings, live)
 
-def render_how_it_works():
-    st.header("How VulnGraph works", anchor=False)
+def findings_page():
+    render_findings(is_neo4j_available())
+
+#Start page
+
+PAGES = {}
+PREVIEW_ITEMS = 5
+SETUP_GUIDE = "https://github.com/MKR-24/Vulngraph#local-setup"
+
+def open_findings(item: str = ""):
+    st.switch_page(PAGES["findings"], query_params={"item": item} if item else None)
+
+def pick_in_preview():
+    st.session_state["preview_pick"] = st.session_state["preview"].picked
+
+def scan_requirements(live: bool) -> list[tuple[bool, str, str]]:
+    """What a scan needs on this computer: (is it there, name, what to do if not)."""
+    from scanner import GITLEAKS_EXE, TRIVY_EXE
+    def download(exe: Path, url: str) -> str:
+        return f'Not found. <a href="{url}" target="_blank" rel="noopener">Download it</a> and save it as <code>tools/{exe.name}</code>.'
+    return [
+        (live, "Neo4j", "Not reachable. Start it with <code>docker compose up -d</code>, then reload this page."),
+        (GITLEAKS_EXE.exists(), "Gitleaks", download(GITLEAKS_EXE, "https://github.com/gitleaks/gitleaks/releases")),
+        (TRIVY_EXE.exists(), "Trivy", download(TRIVY_EXE, "https://github.com/aquasecurity/trivy/releases")),
+        (shutil.which("bandit") is not None, "Bandit", "Not found. Install it with <code>pip install -r requirements.txt</code>."),
+        (ollama_status(), "Ollama",
+         "Not running. It writes the explanations and patches. Start it with <code>ollama serve</code>."),
+    ]
+
+def render_sample_preview():
+    rows = kev.mark(sample_data.get_findings(), sample_data.get_kev())
+    items = fixes.as_fixes(rows)
+    st.html(f'<p class="vg-preview"><b>Sample</b> {len(fixes.as_findings(rows))} scanner findings became '
+            f"{ui.count(len(items), 'fix', 'fixes')}. These come first:</p>")
+    attack_graph(items[:PREVIEW_ITEMS], None, key="preview", on_pick=pick_in_preview)
+
+def start_page():
+    live = is_neo4j_available()
+    has_results = live and get_stats()["files"] > 0
+    is_first_look = not st.session_state.get("seen_start")
+    st.session_state["seen_start"] = True
+    # Links to an item point at this address, and someone with results wants to see those
+    if is_first_look and ("item" in st.query_params or has_results):
+        open_findings(st.query_params.get("item", ""))
+    if picked := st.session_state.pop("preview_pick", None):
+        open_findings(picked)
+
+    can_set_up = not DEMO_MODE and not has_results
+    text_col, side_col = st.columns([9, 10], gap="large")
+    with text_col:
+        st.title("Run your first scan" if can_set_up else "Know what to fix first", anchor=False)
+        st.html('<p class="vg-intro">VulnGraph runs Gitleaks, Bandit and Trivy on your code and turns their alerts '
+                "into a short list of fixes, the most urgent first.</p>")
+        if can_set_up:
+            needs = scan_requirements(live)
+            scan_button("Run your first scan", disabled=not live or not any(ok for ok, _, _ in needs[1:4]))
+            # Only this folder can be scanned so far, so say which one it is
+            st.html(f'<p class="vg-lede">This scans the folder <code>{ui.esc(BASE_DIR)}</code> on this computer. '
+                    "The results stay in your own database.</p>")
+            show_scan_result()
+        else:
+            with st.container(horizontal=True, vertical_alignment="center"):
+                if st.button("Open the sample results" if DEMO_MODE else "Open your findings", type="primary",
+                             icon=":material/arrow_forward:"):
+                    open_findings()
+                if DEMO_MODE:
+                    st.link_button("Set it up for your own code", SETUP_GUIDE)
+            st.html('<p class="vg-lede">This public version is read-only. It shows a small made-up web shop, '
+                    "scanned with the real tools.</p>" if DEMO_MODE
+                    else f'<p class="vg-lede">{last_scan(get_scanners(live)).strip()}</p>')
+    with side_col:
+        if can_set_up:
+            ui.checklist("What a scan needs", needs, optional="Ollama")
+        elif DEMO_MODE:
+            render_sample_preview()
+
+    st.space("medium")
+    st.header("How it works", anchor=False)
     st.html("""
     <ol class="vg-steps">
-      <li><h3>Scan</h3><p>Gitleaks looks for secrets, Bandit checks the Python code and Trivy checks the dependencies.</p></li>
-      <li><h3>Connect</h3><p>Findings are stored in a Neo4j graph and linked to the files they were found in.</p></li>
+      <li><h3>Scan</h3><p>Gitleaks looks for leaked secrets, Bandit checks the Python code and Trivy checks the dependencies.</p></li>
+      <li><h3>Prioritize</h3><p>Alerts with the same fix are grouped. Leaked secrets and CVEs used in real attacks come first.</p></li>
       <li><h3>Explain</h3><p>A Llama 3.2 model running locally explains each finding, using CWE, OWASP and Bandit references.</p></li>
       <li><h3>Patch</h3><p>An agent reads the code around the flagged line and drafts a fix for a person to review.</p></li>
     </ol>""")
-    st.markdown("Scans, explanations and patches run only on a local installation. "
-                "[Read the setup guide on GitHub](https://github.com/MKR-24/Vulngraph)")
-
-def findings_page():
-    live = is_neo4j_available()
-    render_findings(live)
-    if not live:
-        st.space("medium")
-        render_how_it_works()
 
 #Main Fn
 def main():
     st.set_page_config(page_title="VulnGraph", page_icon=":material/hub:", layout="wide")
     st.logo(str(BASE_DIR / "app" / "assets" / "logo.svg"), size="large")
     ui.apply_styles()
-    st.navigation([
-        st.Page(findings_page, title="Findings", icon=":material/hub:", default=True),
-        st.Page("app_pages/dashboard.py", title="Explanation quality", icon=":material/fact_check:", url_path="dashboard"),
-    ], position="top").run()
+    PAGES["start"] = st.Page(start_page, title="Start", icon=":material/home:", default=True)
+    PAGES["findings"] = st.Page(findings_page, title="Findings", icon=":material/hub:", url_path="findings")
+    PAGES["quality"] = st.Page("app_pages/dashboard.py", title="Explanation quality", icon=":material/fact_check:",
+                               url_path="dashboard")
+    st.navigation(list(PAGES.values()), position="top").run()
 
 main()
