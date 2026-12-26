@@ -136,6 +136,8 @@ export default function (component) {
     instances.set(parentElement, state)
     state.observer = new ResizeObserver(() => state.draw())
     state.observer.observe(graph)
+    // The text reflows when its font arrives, without changing the size of the graph
+    document.fonts.addEventListener("loadingdone", () => state.draw())
   }
 
   const highlight = (id) => {
