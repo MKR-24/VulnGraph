@@ -30,6 +30,7 @@ from pathlib import Path
 import sample_data
 from access import ALLOWED_ORIGINS, has_full_access, require_full_access, scan_limiter
 from agent import run_agent_for_finding
+from projects import OWN_ID
 from repo_clone import clone_repo, validate_repo_url
 
 load_dotenv()
@@ -244,14 +245,14 @@ def get_status(live: bool = Security(use_live_data)):
     try:
         with get_driver().session() as session:
             row= session.run("""
-                MATCH (f:File) WITH count(f) AS files
-                OPTIONAL MATCH (v:Vulnerability) WITH files, count(v) AS vulns
-                OPTIONAL MATCH (s:Secret) WITH files,vulns, count(s) AS secrets
-                OPTIONAL MATCH (v2:Vulnerability) WHERE toUpper(v2.severity) IN ['CRITICAL','HIGH']
+                OPTIONAL MATCH (f:File) WHERE coalesce(f.project, $own) = $own WITH count(f) AS files
+                OPTIONAL MATCH (v:Vulnerability) WHERE coalesce(v.project, $own) = $own WITH files, count(v) AS vulns
+                OPTIONAL MATCH (s:Secret) WHERE coalesce(s.project, $own) = $own WITH files,vulns, count(s) AS secrets
+                OPTIONAL MATCH (v2:Vulnerability) WHERE toUpper(v2.severity) IN ['CRITICAL','HIGH'] AND coalesce(v2.project, $own) = $own
                 WITH files , vulns, secrets, count(v2) AS high_critical
-                OPTIONAL MATCH (n) WHERE (n:Vulnerability OR n:Secret) AND n.explanation IS NOT NULL
+                OPTIONAL MATCH (n) WHERE (n:Vulnerability OR n:Secret) AND n.explanation IS NOT NULL AND coalesce(n.project, $own) = $own
                 RETURN files, vulns,secrets,high_critical, count(n) AS explained
-                            """).single()
+                            """, own=OWN_ID).single()
             if not row:
                 raise HTTPException(status_code=404, detail="No data found-Scan first")
 
@@ -288,7 +289,7 @@ def get_findings(
     try:
         with get_driver().session() as session:
             where_clauses=[]
-            params={"limit":limit}
+            params={"limit":limit, "own":OWN_ID}
 
             if severity:
                 where_clauses.append("toUpper(n.severity)=toUpper($severity)")
@@ -301,7 +302,7 @@ def get_findings(
 
             res=session.run(f"""
                 MATCH (f:File)-[]->(n)
-                WHERE (n:Vulnerability OR n:Secret)
+                WHERE (n:Vulnerability OR n:Secret) AND coalesce(n.project, $own) = $own
                 {and_str}
                 RETURN elementId(n) AS node_id,
                         labels(n)[0] AS type,
@@ -345,6 +346,7 @@ def get_finding(finding_id:str, live: bool = Security(use_live_data)):
                         MATCH (f:File)-[]->(n)
                         WHERE (n:Vulnerability OR n:Secret)
                         AND (n.id =$fid OR n.rule =$fid)
+                        AND coalesce(n.project, $own) = $own
                         RETURN elementId(n) AS node_id,
                                 labels(n)[0] AS type,
                                 CASE WHEN n:Vulnerability THEN n.id ELSE n.rule END AS id,
@@ -358,7 +360,7 @@ def get_finding(finding_id:str, live: bool = Security(use_live_data)):
                                 n.cwe AS cwe,
                                 n.llm_model AS llm_model
                             LIMIT 1                                      
-                            """, fid=finding_id).single()
+                            """, fid=finding_id, own=OWN_ID).single()
         if res is None:
             raise HTTPException(
                 status_code=404,
@@ -399,6 +401,7 @@ def get_graph(limit:int=Query(200,ge=1,le=1000), live: bool = Security(use_live_
         with get_driver().session() as session:
             edge_res=session.run("""
                     MATCH (n)-[r]->(m)
+                    WHERE coalesce(n.project, $own) = $own
                     RETURN elementId(n) AS src_id,
                             elementId(m) AS tgt_id,
                             labels(n)[0] AS src_label,
@@ -407,7 +410,7 @@ def get_graph(limit:int=Query(200,ge=1,le=1000), live: bool = Security(use_live_
                             properties(n) AS src_props,
                             properties(m) AS tgt_props
                     LIMIT $limit                                     
-                """,limit=limit)
+                """,limit=limit, own=OWN_ID)
             nodes={}
             edges=[]
             for row in edge_res:

@@ -22,9 +22,12 @@ from schemas import(
 )
 import fixes
 import kev
+import projects
 import sample_data
 import triage
 import ui
+from repo_clone import MAX_CLONE_MB
+from same_machine import is_same_machine
 from graph_view import attack_graph, by_file
 from sample_data import DEMO_MODE
 
@@ -44,81 +47,83 @@ def is_neo4j_available() -> bool:
 def get_driver():
     return GraphDatabase.driver(NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASSWORD))
 
-def normalize_path(raw_path: str) -> str:
-    path_str = str(raw_path).replace("\\", "/").strip()
-    base_str = str(BASE_DIR).replace("\\", "/") + "/"
-    if path_str.startswith(base_str):
-        path_str = path_str[len(base_str):]
-    path_str = path_str.removeprefix("./")
-    return path_str if path_str else ""
-
 # Loading Data
 
-def clear_and_load_data():
+def clear_and_load_data(project: dict = projects.OWN):
     """
-    Scan, then replace the graph contents for every scanner that succeeded.
+    Scan a project, then replace its part of the graph for every scanner that succeeded.
     Findings of a failed scanner are left as they were. Returns (findings, errors).
     """
     from scanner import run_scanners, ScannerError
-    findings, errors = run_scanners()
-    if not findings:
-        raise ScannerError("All scanners failed, existing data kept. " +
-                           "; ".join(f"{k}: {v}" for k, v in errors.items()))
-    # One transaction: if loading fails halfway, the previous graph is restored
-    with get_driver().session() as session:
-        session.execute_write(_load_findings, findings)
-        session.execute_write(_record_scan, list(findings), errors)
+    with projects.checkout(project) as folder:
+        findings, errors = run_scanners(str(folder))
+        if not findings:
+            raise ScannerError("All scanners failed, existing data kept. " +
+                               "; ".join(f"{k}: {v}" for k, v in errors.items()))
+        with get_driver().session() as session:
+            # Without these, every MERGE reads all files of all projects
+            for label, name in (("File", "path"), ("Vulnerability", "id"), ("Secret", "rule")):
+                session.run(f"CREATE INDEX IF NOT EXISTS FOR (n:{label}) ON (n.project, n.{name})").consume()
+            session.execute_write(_store_scan, project, folder, findings, errors)
     kev.update()
     return findings, errors
 
-def _record_scan(tx, succeeded, errors):
+def _store_scan(tx, project, folder, findings, errors):
+    """One transaction: if loading fails halfway, the previous graph is restored."""
+    projects.adopt_old_nodes(tx)
+    projects.save(tx, project)
+    _load_findings(tx, findings, project["id"], folder)
+    _record_scan(tx, project["id"], list(findings), errors)
+
+def _record_scan(tx, project, succeeded, errors):
     """Remember per scanner when it last worked, because a failed one leaves older findings in place."""
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    tx.run("UNWIND $names AS name MERGE (s:Scanner {name: name}) SET s.finished_at = $now, s.error = null",
-           names=succeeded, now=now).consume()
-    tx.run("UNWIND $names AS name MERGE (s:Scanner {name: name}) SET s.error = 'failed'", names=list(errors)).consume()
+    tx.run("UNWIND $names AS name MERGE (s:Scanner {name: name, project: $project}) SET s.finished_at = $now, s.error = null",
+           names=succeeded, now=now, project=project).consume()
+    tx.run("UNWIND $names AS name MERGE (s:Scanner {name: name, project: $project}) SET s.error = 'failed'", names=list(errors), project=project).consume()
 
-def _load_findings(tx, findings):
-    from scanner import is_excluded
+def _load_findings(tx, findings, project, folder):
+    from scanner import is_excluded, normalize_path
     sources = list(findings)
     # Drop old edges but keep the nodes for now, so findings that are still present keep their explanation
-    tx.run("MATCH (:File)-[r]->(n) WHERE n.source IN $sources DELETE r", sources=sources).consume()
+    tx.run("MATCH (:File {project: $project})-[r]->(n) WHERE n.source IN $sources DELETE r", sources=sources, project=project).consume()
 
     paths = []
-    for root, dirs, files in os.walk(BASE_DIR):
-        rel_root = normalize_path(root + "/")
-        dirs[:] = [d for d in dirs if not is_excluded(f"{rel_root}{d}/")]
+    for root, dirs, files in os.walk(folder):
+        rel_root = normalize_path(root + "/", folder)
+        dirs[:] = [d for d in dirs if not is_excluded(f"{rel_root}{d}/", folder)]
         paths += [rel_root + file for file in files]
-    tx.run("UNWIND $paths AS path MERGE (:File {path: path})", paths=paths).consume()
+    tx.run("UNWIND $paths AS path MERGE (:File {path: path, project: $project})", paths=paths, project=project).consume()
 
     #Gitleaks
     git_valid, git_failed= parse_gitleaks_findings(findings.get("gitleaks", []))
     for finding in git_valid:
-        file_path=normalize_path(finding.file_path)
-        if not file_path or is_excluded(file_path):
+        file_path=normalize_path(finding.file_path, folder)
+        if not file_path or is_excluded(file_path, folder):
             continue
         tx.run("""
-            MERGE (f:File {path: $file_path})
-            MERGE (s:Secret {rule: $rule, source: 'gitleaks'})
+            MERGE (f:File {path: $file_path, project: $project})
+            MERGE (s:Secret {rule: $rule, source: 'gitleaks', project: $project})
             SET s.line = $line
             MERGE (f)-[r:CONTAINS]->(s)
             SET r.lines = coalesce(r.lines, []) + $line
-        """, file_path=file_path, rule=finding.finding_id, line=finding.line_number or 0).consume()
+        """, project=project, file_path=file_path, rule=finding.finding_id, line=finding.line_number or 0).consume()
 
     #BANDIT
     bandit_valid,bandit_failed=parse_bandit_findings(findings.get("bandit", []))
     for finding in bandit_valid:
-        file_path = normalize_path(finding.file_path)
-        if not file_path or ".." in file_path or is_excluded(file_path):
+        file_path = normalize_path(finding.file_path, folder)
+        if not file_path or ".." in file_path or is_excluded(file_path, folder):
             continue
         # Nodes are shared per rule, so the line numbers belong on the edge to each file
         tx.run("""
-            MERGE (f:File {path: $file_path})
-            MERGE (v:Vulnerability {id: $issue_id,  source: 'bandit'})
+            MERGE (f:File {path: $file_path, project: $project})
+            MERGE (v:Vulnerability {id: $issue_id,  source: 'bandit', project: $project})
             SET v.severity = $severity, v.text = $text, v.confidence = $confidence,v.cwe=$cwe
             MERGE (f)-[r:HAS_VULNERABILITY]->(v)
             SET r.lines = coalesce(r.lines, []) + $line
         """,
+            project=project,
             file_path=file_path,
             issue_id= finding.finding_id,
             severity=finding.severity.value,
@@ -131,16 +136,17 @@ def _load_findings(tx, findings):
     #TRIVY
     trivy_valid,trivy_failed=parse_trivy_results(findings.get("trivy", []))
     for finding in (f for f in trivy_valid if not f.is_secret):
-        target_path = normalize_path(finding.file_path)
-        if not target_path or is_excluded(target_path):
+        target_path = normalize_path(finding.file_path, folder)
+        if not target_path or is_excluded(target_path, folder):
             continue
         tx.run("""
-            MERGE (f:File {path: $file_path})
-            MERGE (v:Vulnerability {id: $vuln_id, source: 'trivy'})
+            MERGE (f:File {path: $file_path, project: $project})
+            MERGE (v:Vulnerability {id: $vuln_id, source: 'trivy', project: $project})
             SET v.severity = $severity, v.title = $title,v.pkg_name=$pkg_name,v.fixed_version=$fixed_version
             MERGE (f)-[r:HAS_VULNERABILITY]->(v)
             SET r.pkg_name = $pkg_name, r.fixed_version = $fixed_version, r.installed_version = $installed_version
         """,
+            project=project,
             file_path=target_path,
             vuln_id=finding.finding_id,
             severity=finding.severity.value,
@@ -151,45 +157,47 @@ def _load_findings(tx, findings):
         ).consume()
     trivy_secrets = [f for f in trivy_valid if f.is_secret]
     for finding in trivy_secrets:
-        target_path=normalize_path(finding.file_path)
-        if not target_path or is_excluded(target_path):
+        target_path=normalize_path(finding.file_path, folder)
+        if not target_path or is_excluded(target_path, folder):
             continue
         tx.run("""
-            MERGE (f: File {path: $path})
-            MERGE (s:Secret {rule: $rule_id, source: 'trivy'})
+            MERGE (f:File {path: $path, project: $project})
+            MERGE (s:Secret {rule: $rule_id, source: 'trivy', project: $project})
             SET s.match= $match
             MERGE (f)-[r:CONTAINS]->(s)
             SET r.lines = coalesce(r.lines, []) + $lines
-        """, path=target_path,rule_id=finding.finding_id,match=finding.text[:100],
+        """, project=project, path=target_path,rule_id=finding.finding_id,match=finding.text[:100],
             lines=[finding.line_number] if finding.line_number else []).consume()
 
     # Whatever was not re-linked above is gone from the codebase
     tx.run("""
-        MATCH (n) WHERE (n:Vulnerability OR n:Secret) AND n.source IN $sources AND NOT (n)--()
+        MATCH (n {project: $project}) WHERE (n:Vulnerability OR n:Secret) AND n.source IN $sources AND NOT (n)--()
         DELETE n
-    """, sources=sources).consume()
-    tx.run("MATCH (f:File) WHERE NOT f.path IN $paths AND NOT (f)--() DELETE f", paths=paths).consume()
+    """, sources=sources, project=project).consume()
+    stored = {r["path"] for r in tx.run("MATCH (f:File {project: $project}) RETURN f.path AS path", project=project)}
+    tx.run("UNWIND $gone AS path MATCH (f:File {path: path, project: $project}) WHERE NOT (f)--() DELETE f",
+           gone=list(stored - set(paths)), project=project).consume()
 
 #Statistics
-def get_stats():
+def get_stats(project: str = projects.OWN_ID):
     if not is_neo4j_available():
         return sample_data.get_stats()
     try:
         with get_driver().session() as session:
             row = session.run("""
-                MATCH (f:File) WITH count(f) AS files
-                OPTIONAL MATCH (v:Vulnerability) WITH files, count(v) AS vulns
-                OPTIONAL MATCH (s:Secret) WITH files, vulns, count(s) AS secrets
-                OPTIONAL MATCH (v2:Vulnerability) WHERE toUpper(v2.severity) IN ['CRITICAL', 'HIGH']
+                OPTIONAL MATCH (f:File) WHERE coalesce(f.project, $own) = $project WITH count(f) AS files
+                OPTIONAL MATCH (v:Vulnerability) WHERE coalesce(v.project, $own) = $project WITH files, count(v) AS vulns
+                OPTIONAL MATCH (s:Secret) WHERE coalesce(s.project, $own) = $project WITH files, vulns, count(s) AS secrets
+                OPTIONAL MATCH (v2:Vulnerability) WHERE toUpper(v2.severity) IN ['CRITICAL', 'HIGH'] AND coalesce(v2.project, $own) = $project
                 RETURN files, vulns, secrets, count(v2) AS high_critical
-            """).single()
+            """, project=project, own=projects.OWN_ID).single()
             if row:
                 return dict(row)
     except Exception:
         pass
     return {"files": 0, "vulns": 0, "secrets": 0, "high_critical": 0}
 
-def get_findings() -> list[dict]:
+def get_findings(project: str = projects.OWN_ID) -> list[dict]:
     """
     One row per file and finding. A finding in several files has several rows with the same node_id.
     Raises if the graph can't be read, so that a failed query is never shown as a clean result.
@@ -199,7 +207,7 @@ def get_findings() -> list[dict]:
     with get_driver().session() as session:
         return [dict(r) for r in session.run("""
             MATCH (f:File)-[r]->(n)
-            WHERE n:Vulnerability OR n:Secret
+            WHERE (n:Vulnerability OR n:Secret) AND coalesce(n.project, $own) = $project
             RETURN elementId(n) AS node_id,
                 f.path AS file,
                 labels(n)[0] AS type,
@@ -217,22 +225,57 @@ def get_findings() -> list[dict]:
                 n.why_dangerous AS why_dangerous,
                 n.fix AS fix,
                 n.llm_model AS llm_model
-        """)]
+        """, project=project, own=projects.OWN_ID)]
 
-def get_decisions(live: bool) -> dict[str, dict]:
+def get_decisions(project: dict | None) -> dict[str, dict]:
     """Findings someone decided not to fix. Without a database they last as long as the browser tab."""
-    if live:
+    if project:
         with get_driver().session() as session:
-            return triage.load(session)
+            return triage.load(session, project["id"])
     return st.session_state.setdefault("decisions", {})
 
-def get_scanners(live: bool) -> list[dict]:
+def get_scanners(project: dict | None) -> list[dict]:
     """When each scanner last finished, and whether its latest run failed."""
-    if not live:
+    if not project:
         return [{"name": name, "finished_at": sample_data.scanned_at(), "failed": False} for name in ui.SCANNERS]
     with get_driver().session() as session:
         return [dict(r) for r in session.run(
-            "MATCH (s:Scanner) RETURN s.name AS name, s.finished_at AS finished_at, s.error IS NOT NULL AS failed ORDER BY name")]
+            "MATCH (s:Scanner) WHERE coalesce(s.project, $own) = $project "
+            "RETURN s.name AS name, s.finished_at AS finished_at, s.error IS NOT NULL AS failed ORDER BY name",
+            project=project["id"], own=projects.OWN_ID)]
+
+# Which project is shown
+
+def from_this_computer() -> bool:
+    """
+    Streamlit also answers other devices in the network. They must not be able to pick a folder
+    of this computer, nor read the projects its owner scanned.
+    """
+    # Streamlit reports a request from the same computer as having no address
+    return is_same_machine(st.context.ip_address or "127.0.0.1", st.context.headers)
+
+def scanned_projects() -> list[dict]:
+    with get_driver().session() as session:
+        found = projects.load(session)
+    return found if from_this_computer() else [p for p in found if p["id"] == projects.OWN_ID]
+
+def current_project(scanned: list[dict]) -> dict | None:
+    wanted = (st.query_params.get("project"), st.session_state.get("project_id"))
+    return next((p for w in wanted for p in scanned if p["id"] == w), scanned[0] if scanned else None)
+
+def show_project(project_id: str):
+    if st.session_state.get("project_id") != project_id:
+        for key in ("selected", "selected_rows"):
+            st.session_state.pop(key, None)
+    st.session_state["project_id"] = project_id
+
+def pick_project():
+    show_project(st.session_state["project_pick"])
+    st.query_params.clear()
+
+def project_label(project: dict, scanned: list[dict]) -> str:
+    same_name = sum(p["name"] == project["name"] for p in scanned) > 1
+    return f"{project['name']} ({project['url'] or project['path']})" if same_name else project["name"]
 
 @st.cache_data(ttl=10)
 def ollama_status():
@@ -241,15 +284,16 @@ def ollama_status():
 
 # Actions, only offered on a local installation
 
-def scan_button(label: str = "Run full scan", disabled: bool = False):
-    if st.button(label, disabled=disabled, type="primary", icon=":material/radar:"):
-        try:
-            with st.spinner("Running Gitleaks, Trivy and Bandit"):
-                findings, errors = clear_and_load_data()
-            st.session_state["scan_result"] = ({k: len(v) for k, v in findings.items()}, errors)
-            st.switch_page(PAGES["findings"])
-        except Exception as e:
-            st.session_state["scan_error"] = str(e)
+def scan(project: dict):
+    try:
+        with st.spinner(f"{'Downloading the repository, then running' if project['url'] else 'Running'} Gitleaks, Trivy and Bandit"):
+            findings, errors = clear_and_load_data(project)
+    except Exception as e:
+        st.session_state["scan_error"] = str(e)
+        return
+    st.session_state["scan_result"] = ({k: len(v) for k, v in findings.items()}, errors)
+    show_project(project["id"])
+    open_findings()
 
 def show_scan_result():
     # Kept in session state because st.rerun() clears anything drawn before it
@@ -266,12 +310,12 @@ def show_scan_result():
         else:
             st.success(f"Scan finished. Results: {summary}.")
 
-def explain_button():
+def explain_button(project: dict):
     if not st.button("Explain findings", icon=":material/lightbulb:"):
         return
     from llm import explain_all_findings
     progress = st.progress(0.0, "Starting")
-    results = explain_all_findings(lambda current, total, message: progress.progress(current / total, f"{message} ({current}/{total})"))
+    results = explain_all_findings(lambda current, total, message: progress.progress(current / total, f"{message} ({current}/{total})"), project=project["id"])
     progress.empty()
     st.session_state["explain_result"] = results
     st.rerun()
@@ -287,14 +331,15 @@ def show_explain_result():
     else:
         st.success(f"{ui.count(results['success'], 'finding')} explained.")
 
-def patch_action(finding: dict):
+def patch_action(finding: dict, project: dict):
     """Let the agent draft a patch for the selected finding and keep the answer while it stays selected."""
     patches = st.session_state.setdefault("patches", {})
     if st.button("Draft a patch", icon=":material/build:"):
         from agent import run_agent_for_finding
         with st.spinner("Reading the code and drafting a patch"):
             try:
-                patches[finding["node_id"]] = run_agent_for_finding(finding["id"], finding["file"])["final_answer"]
+                patches[finding["node_id"]] = run_agent_for_finding(
+                    finding["id"], finding["file"], project["id"], projects.root(project))["final_answer"]
             except Exception as e:
                 st.error(f"The patch agent failed: {e}")
     if finding["node_id"] in patches:
@@ -392,7 +437,7 @@ def findings_table(items: list[dict]):
     st.download_button("Download CSV", as_csv(items), "vulngraph-findings.csv", "text/csv", icon=":material/download:",
                        on_click="ignore")
 
-def code_for(item: dict, findings: list[dict], live: bool) -> str:
+def code_for(item: dict, findings: list[dict], project: dict | None) -> str:
     """The flagged code as HTML. Empty for secrets, and when the file can't be read."""
     row = item["rows"][0]
     if item["severity"] == "SECRET":
@@ -400,40 +445,40 @@ def code_for(item: dict, findings: list[dict], live: bool) -> str:
     hidden = fixes.hidden_lines(row["file"], findings)
     if hidden is None:
         return ""
-    from tools import BASE_DIR as project, package_line, read_lines, resolve_project_file
+    from tools import package_line, read_lines, resolve_project_file
     try:
-        code = read_lines(resolve_project_file(row["file"], project)) if live else sample_data.get_code(row["file"])
+        code = read_lines(resolve_project_file(row["file"], projects.root(project))) if project else sample_data.get_code(row["file"])
     except OSError:
         return ""
     lines = [n for n in row["lines"] if n]
     line = package_line(code, row["pkg_name"]) if row["pkg_name"] else min(lines, default=None)
     return ui.code_excerpt(row["file"], fixes.excerpt(code, line, hidden)) if line else ""
 
-def reopen(rows: list[dict], live: bool, is_last: bool):
-    if live:
+def reopen(rows: list[dict], project: dict | None, is_last: bool):
+    if project:
         with get_driver().session() as session:
-            triage.remove(session, rows)
+            triage.remove(session, rows, project["id"])
     else:
         for r in rows:
             st.session_state["decisions"].pop(fixes.row_key(r), None)
     if is_last:
         st.session_state["show_dismissed"] = False
 
-def dismiss(item: dict, live: bool):
+def dismiss(item: dict, project: dict | None):
     status, reason = (st.session_state[f"{field}_{item['id']}"] for field in ("status", "reason"))
     if not reason.strip():
         st.session_state["reason_missing"] = True
         return
     decided = triage.decide(item["rows"], status, reason)
-    if live:
+    if project:
         with get_driver().session() as session:
-            triage.save(session, decided)
+            triage.save(session, decided, project["id"])
     else:
         st.session_state["decisions"].update(decided)
 
-def triage_actions(item: dict, live: bool, is_last: bool):
+def triage_actions(item: dict, project: dict | None, is_last: bool):
     if item["rows"][0].get("decision"):
-        st.button("Reopen", icon=":material/undo:", on_click=reopen, args=(item["rows"], live, is_last))
+        st.button("Reopen", icon=":material/undo:", on_click=reopen, args=(item["rows"], project, is_last))
         return
     with st.popover("Dismiss", icon=":material/do_not_disturb_on:"):
         # The keys tie what was typed to this item
@@ -441,25 +486,25 @@ def triage_actions(item: dict, live: bool, is_last: bool):
             st.radio("Why is this not getting fixed?", triage.STATUSES, key=f"status_{item['id']}")
             st.text_area("Reason", height=80, placeholder="For whoever reads this next", key=f"reason_{item['id']}")
             st.caption("It opens again if a later scan finds it in more places, or CISA lists it as used in attacks."
-                       + ("" if live else " In this demo, decisions last until you close the tab."))
-            st.form_submit_button("Dismiss", type="primary", on_click=dismiss, args=(item, live))
+                       + ("" if project else " In this demo, decisions last until you close the tab."))
+            st.form_submit_button("Dismiss", type="primary", on_click=dismiss, args=(item, project))
             if st.session_state.pop("reason_missing", False):
                 st.error("Write a reason first.")
 
-def render_detail(item: dict, items: list[dict], findings: list[dict], live: bool):
+def render_detail(item: dict, items: list[dict], findings: list[dict], project: dict | None):
     row = item["rows"][0]
     with st.container(border=True, key="finding_detail"):
-        ui.item_detail(item, code_for(item, findings, live))
+        ui.item_detail(item, code_for(item, findings, project))
         if item["kind"] in ("code", "finding"):
             if not row["explanation"]:
-                st.caption("No explanation yet. Use Explain findings to write one." if live
+                st.caption("No explanation yet. Use Explain findings to write one." if project
                            else "The demo has no explanation for this finding.")
-            if live and item["severity"] != "SECRET":
-                patch_action(row)
+            if project and item["severity"] != "SECRET":
+                patch_action(row, project)
             elif row.get("patch"):
                 ui.saved_patch(row["patch"])
         with st.container(horizontal=True):
-            triage_actions(item, live, is_last=len(items) == 1)
+            triage_actions(item, project, is_last=len(items) == 1)
             position = items.index(item) + 1
             if position < len(items):
                 st.button("Next", icon=":material/arrow_downward:", on_click=select, args=(items[position]["id"],))
@@ -475,12 +520,39 @@ def failed_scanners(scanners: list[dict]):
             since = f"Its findings are from {ui.when(s['finished_at'])}." if s["finished_at"] else "It has never finished a scan."
             st.warning(f"{name} failed in the last scan. {since}")
 
+def project_bar(project: dict, scanned: list[dict]):
+    with st.container(horizontal=True, vertical_alignment="center", key="project_bar"):
+        if len(scanned) > 1:
+            by_id = {p["id"]: p for p in scanned}
+            st.session_state["project_pick"] = project["id"]
+            st.selectbox("Project", list(by_id), key="project_pick", on_change=pick_project, width=360,
+                         format_func=lambda i: project_label(by_id[i], scanned), label_visibility="collapsed")
+        ui.project_source(project, with_name=len(scanned) == 1)
+
+def no_scan_yet():
+    st.title("No scan yet", anchor=False)
+    st.html('<p class="vg-lede">Findings appear here after the first scan.</p>')
+    if st.button("Choose what to scan", type="primary", icon=":material/arrow_forward:"):
+        st.switch_page(PAGES["start"])
+
 def render_findings(live: bool):
+    """live: the database is there. Otherwise the sample is shown, and project is None."""
+    project = None
     try:
+        if live:
+            scanned = scanned_projects()
+            project = current_project(scanned)
+            if not project:
+                no_scan_yet()
+                return
+            show_project(project["id"])
+            # In the address too, so that a link to one item opens the right project
+            st.query_params["project"] = project["id"]
+        project_id = project["id"] if project else projects.OWN_ID
         catalog = kev.load() if live else sample_data.get_kev()
-        stats, findings = get_stats(), kev.mark(get_findings(), catalog)
-        still_open, dismissed = triage.split(findings, get_decisions(live))
-        scanners = get_scanners(live)
+        stats, findings = get_stats(project_id), kev.mark(get_findings(project_id), catalog)
+        still_open, dismissed = triage.split(findings, get_decisions(project))
+        scanners = get_scanners(project)
     except Exception as e:
         st.error(f"The findings could not be read from Neo4j: {e}")
         return
@@ -490,8 +562,10 @@ def render_findings(live: bool):
         hint = "" if DEMO_MODE else " Start it with <code>docker compose up -d</code> to see your own scans."
         st.html(f'<p class="vg-notice"><b>{label}</b><span>A small made-up web shop, scanned with the real tools.{hint}</span></p>')
 
+    if project:
+        project_bar(project, scanned)
     to_fix = fixes.as_fixes(still_open)
-    st.title(ui.headline(to_fix) if findings or stats["files"] else "No scan yet", anchor=False)
+    st.title(ui.headline(to_fix), anchor=False)
     if to_fix:
         found = len(fixes.as_findings(still_open))
         st.html(f'<p class="vg-lede">These cover {ui.count(found, "scanner finding")} in {ui.count(stats["files"], "scanned file")}. '
@@ -501,16 +575,20 @@ def render_findings(live: bool):
 
     if live:
         with st.container(horizontal=True, vertical_alignment="center"):
-            scan_button()
+            scan_again = st.button("Scan again", type="primary", icon=":material/radar:")
             if ollama_status():
-                explain_button()
+                explain_button(project)
             # New CVEs join CISA's list without anything changing in the code
             if st.button("Refresh", icon=":material/refresh:"):
                 with st.spinner("Checking CISA's list of exploited vulnerabilities"):
                     kev.update(max_age=timedelta(hours=1))
                 st.rerun()
+            if from_this_computer() and st.button("Scan another project", icon=":material/add:"):
+                st.switch_page(PAGES["start"])
             if not ollama_status():
                 st.caption("Ollama is not running, so findings can't be explained. Start it with `ollama serve`.")
+        if scan_again:
+            scan(project)
         show_scan_result()
         show_explain_result()
     failed_scanners(scanners)
@@ -519,8 +597,7 @@ def render_findings(live: bool):
                    + ("The last saved copy is in use." if catalog["cves"] else "Use Refresh to try again."))
 
     if not findings:
-        st.info("Nothing to show yet. Run a full scan to fill the graph." if not stats["files"]
-                else "The last scan found nothing in these files.")
+        st.info("The last scan found nothing in these files.")
         return
 
     view, search, severities, show_dismissed = toolbar(
@@ -549,9 +626,11 @@ def render_findings(live: bool):
             attack_graph(items, item["id"], key=f"graph_{view}", on_pick=lambda: pick_in_graph(f"graph_{view}"),
                          by_urgency=view == "fixes")
     with detail_col:
-        render_detail(item, items, findings, live)
+        render_detail(item, items, findings, project)
 
 def findings_page():
+    # Someone who came here directly and then picks Start in the menu wants to see it
+    st.session_state["seen_start"] = True
     render_findings(is_neo4j_available())
 
 #Start page
@@ -560,8 +639,8 @@ PAGES = {}
 PREVIEW_ITEMS = 5
 SETUP_GUIDE = "https://github.com/MKR-24/Vulngraph#local-setup"
 
-def open_findings(item: str = ""):
-    st.switch_page(PAGES["findings"], query_params={"item": item} if item else None)
+def open_findings(**query):
+    st.switch_page(PAGES["findings"], query_params={k: v for k, v in query.items() if v} or None)
 
 def pick_in_preview():
     st.session_state["preview_pick"] = st.session_state["preview"].picked
@@ -587,45 +666,87 @@ def render_sample_preview():
             f"{ui.count(len(items), 'fix', 'fixes')}. These come first:</p>")
     attack_graph(items[:PREVIEW_ITEMS], None, key="preview", on_pick=pick_in_preview)
 
+def scan_form(needs: list[tuple[bool, str, str]], offer_own: bool):
+    """Choose what to scan. Only for someone at this computer, because a scan reads its files."""
+    if not from_this_computer():
+        st.info("New projects can only be added on the computer VulnGraph runs on, at http://localhost:8501.")
+        return
+    ready = all(ok for ok, name, _ in needs if name == "Neo4j") and any(ok for ok, name, _ in needs if name in ui.SCANNERS.values())
+    chosen = None
+    with st.form("scan", border=False):
+        text = st.text_input("Folder or GitHub repository", key="scan_target", disabled=not ready,
+                             placeholder="C:\\Projects\\shop or https://github.com/owner/repo" if os.name == "nt"
+                             else "/home/me/shop or https://github.com/owner/repo")
+        submitted = st.form_submit_button("Scan", type="primary", icon=":material/radar:", disabled=not ready)
+    if offer_own and st.button("Or try it on VulnGraph itself", type="tertiary", disabled=not ready):
+        chosen = projects.OWN
+    elif submitted:
+        try:
+            chosen = projects.parse(text)
+        except ValueError as e:
+            st.error(str(e))
+    st.html('<p class="vg-lede">A folder is read where it is and never changed. Public GitHub repositories are downloaded first, '
+            f"up to {MAX_CLONE_MB} MB. The results stay in your own database.</p>")
+    if chosen:
+        scan(chosen)
+    show_scan_result()
+
+def remove_project(project: dict):
+    try:
+        with get_driver().session() as session:
+            projects.remove(session, project)
+    except Exception as e:
+        st.session_state["remove_error"] = f"{project['name']} could not be removed completely: {e}"
+
+def project_list(scanned: list[dict]):
+    st.header("Your projects", anchor=False)
+    if error := st.session_state.pop("remove_error", None):
+        st.error(error)
+    for project in scanned:
+        with st.container(border=True, horizontal=True, vertical_alignment="center", key=f"project_{project['id']}"):
+            ui.project_entry(project)
+            if st.button("Open", key=f"open_{project['id']}"):
+                show_project(project["id"])
+                open_findings()
+            if project["id"] != projects.OWN_ID:
+                with st.popover("Remove"):
+                    st.write("This deletes its findings, explanations and dismissals from VulnGraph"
+                             + (", and the downloaded copy." if project["url"] else ". The folder itself stays as it is."))
+                    st.button("Remove project", key=f"remove_{project['id']}", type="primary", on_click=remove_project, args=(project,))
+
 def start_page():
     live = is_neo4j_available()
-    has_results = live and get_stats()["files"] > 0
+    scanned = scanned_projects() if live else []
     is_first_look = not st.session_state.get("seen_start")
     st.session_state["seen_start"] = True
     # Links to an item point at this address, and someone with results wants to see those
-    if is_first_look and ("item" in st.query_params or has_results):
-        open_findings(st.query_params.get("item", ""))
+    if is_first_look and ("item" in st.query_params or scanned):
+        open_findings(item=st.query_params.get("item"), project=st.query_params.get("project"))
     if picked := st.session_state.pop("preview_pick", None):
-        open_findings(picked)
+        open_findings(item=picked)
 
-    can_set_up = not DEMO_MODE and not has_results
     text_col, side_col = st.columns([9, 10], gap="large")
+    needs = [] if DEMO_MODE else scan_requirements(live)
     with text_col:
-        st.title("Run your first scan" if can_set_up else "Know what to fix first", anchor=False)
+        st.title("Know what to fix first" if DEMO_MODE else "Scan another project" if scanned else "Scan your first project", anchor=False)
         st.html('<p class="vg-intro">VulnGraph runs Gitleaks, Bandit and Trivy on your code and turns their alerts '
                 "into a short list of fixes, the most urgent first.</p>")
-        if can_set_up:
-            needs = scan_requirements(live)
-            scan_button("Run your first scan", disabled=not live or not any(ok for ok, _, _ in needs[1:4]))
-            # Only this folder can be scanned so far, so say which one it is
-            st.html(f'<p class="vg-lede">This scans the folder <code>{ui.esc(BASE_DIR)}</code> on this computer. '
-                    "The results stay in your own database.</p>")
-            show_scan_result()
-        else:
+        if DEMO_MODE:
             with st.container(horizontal=True, vertical_alignment="center"):
-                if st.button("Open the sample results" if DEMO_MODE else "Open your findings", type="primary",
-                             icon=":material/arrow_forward:"):
+                if st.button("Open the sample results", type="primary", icon=":material/arrow_forward:"):
                     open_findings()
-                if DEMO_MODE:
-                    st.link_button("Set it up for your own code", SETUP_GUIDE)
+                st.link_button("Set it up for your own code", SETUP_GUIDE)
             st.html('<p class="vg-lede">This public version is read-only. It shows a small made-up web shop, '
-                    "scanned with the real tools.</p>" if DEMO_MODE
-                    else f'<p class="vg-lede">{last_scan(get_scanners(live)).strip()}</p>')
+                    "scanned with the real tools.</p>")
+        else:
+            scan_form(needs, offer_own=all(p["id"] != projects.OWN_ID for p in scanned))
     with side_col:
-        if can_set_up:
-            ui.checklist("What a scan needs", needs, optional="Ollama")
-        elif DEMO_MODE:
+        if DEMO_MODE:
             render_sample_preview()
+        elif scanned:
+            project_list(scanned)
+        else:
+            ui.checklist("What a scan needs", needs, optional="Ollama")
 
     st.space("medium")
     st.header("How it works", anchor=False)
