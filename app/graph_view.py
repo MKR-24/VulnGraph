@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 import streamlit as st
 
-from fixes import PRIORITY
+from fixes import rank
 from ui import SEVERITY_COLORS, SEVERITY_LABELS
 
 _HTML = """
@@ -77,6 +77,7 @@ path {
 .mark { width: 12px; height: 12px; margin-left: 1px; border-radius: 50%; }
 .mark.secret { border-radius: 1px; transform: rotate(45deg) scale(0.85); }
 .title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.exploited { margin-right: 8px; padding: 1px 7px; border-radius: 4px; background: #e6f0f1; color: #10262e; font-size: 0.75rem; font-weight: 600; }
 .id { font-family: var(--st-code-font); font-size: 0.8125rem; color: #a3bac1; white-space: nowrap; }
 .severity { font-size: 0.8125rem; color: #a3bac1; }
 
@@ -199,7 +200,10 @@ export default function (component) {
       button.title = finding.title
       const mark = make("span", finding.secret ? "mark secret" : "mark")
       mark.style.background = finding.color
-      button.append(mark, make("span", "title", finding.title), make("span", "id", finding.code), make("span", "severity", finding.severity))
+      const title = make("span", "title")
+      if (finding.exploited) title.append(make("b", "exploited", "Exploited"))
+      title.append(finding.title)
+      button.append(mark, title, make("span", "id", finding.code), make("span", "severity", finding.severity))
       const item = make("li")
       item.append(button)
       findingList.append(item)
@@ -292,6 +296,7 @@ def attack_graph(items: list[dict], selected: str | None, *, key: str, on_pick: 
                 "severity": SEVERITY_LABELS[item["severity"]],
                 "color": SEVERITY_COLORS[item["severity"]],
                 "secret": item["severity"] == "SECRET",
+                "exploited": item["exploited"],
                 "files": item["files"],
             } for item in items],
             "selected": selected,
@@ -305,8 +310,8 @@ def by_file(items: list[dict]) -> list[dict]:
     files = {}
     for item in items:
         for file in item["files"]:
-            files.setdefault(file, []).append(PRIORITY.index(item["severity"]))
+            files.setdefault(file, []).append(rank(item))
     ranked = sorted(files, key=lambda f: (min(files[f]), -len(files[f]), f))
     position = {file: i for i, file in enumerate(ranked)}
     return sorted(items, key=lambda i: (
-        sum(position[f] for f in i["files"]) / len(i["files"]), PRIORITY.index(i["severity"]), i["id"]))
+        sum(position[f] for f in i["files"]) / len(i["files"]), rank(i), i["id"]))

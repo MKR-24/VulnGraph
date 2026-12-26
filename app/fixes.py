@@ -104,12 +104,22 @@ def _item(item_id: str, kind: str, title: str, rows: list[dict], **extra) -> dic
     severities = [severity_of(r) for r in rows]
     return {"id": item_id, "kind": kind, "title": title, "rows": rows,
             "severity": min(severities, key=PRIORITY.index),
+            "exploited": any(r.get("exploited") for r in rows),
             "files": list(dict.fromkeys(r["file"] for r in rows)),
             "findings": len({(r["source"], r["id"]) for r in rows}), **extra}
 
 
+def rank(item: dict) -> tuple:
+    """Secrets, then CVEs known to be used in attacks whatever their severity, then the scanners' severity."""
+    return item["severity"] != "SECRET", not item["exploited"], PRIORITY.index(item["severity"])
+
+
+def is_urgent(item: dict) -> bool:
+    return item["exploited"] or item["severity"] in URGENT
+
+
 def _urgency(item: dict) -> tuple:
-    return PRIORITY.index(item["severity"]), -item["findings"], item["title"]
+    return rank(item), -item["findings"], item["title"]
 
 
 def as_findings(rows: list[dict]) -> list[dict]:

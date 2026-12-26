@@ -9,7 +9,8 @@ from datetime import datetime
 
 import streamlit as st
 
-from fixes import URGENT, as_findings, is_major_upgrade, plain_title
+from fixes import as_findings, is_major_upgrade, is_urgent, plain_title
+from kev import CATALOG_URL
 from sample_data import source_label
 
 SEVERITY_LABELS = {"CRITICAL": "Critical", "HIGH": "High", "SECRET": "Secret", "MEDIUM": "Medium", "LOW": "Low",
@@ -25,7 +26,7 @@ _CSS = """
 [data-testid="stMainBlockContainer"] { padding-top: 4.75rem; padding-bottom: 4rem; }
 [data-testid="stMain"] a { color: #7fd0e6; }
 
-.vg-lede { max-width: 92ch; color: #a3bac1; margin: 0; }
+.vg-lede { max-width: 125ch; color: #a3bac1; margin: 0; }
 .vg-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0; color: #a3bac1; }
 .vg-notice b { padding: 2px 10px; border-radius: 4px; background: #e6f0f1; color: #10262e; font-weight: 600; }
 
@@ -52,6 +53,8 @@ _CSS = """
 .vg-covered summary { cursor: pointer; }
 .vg-covered summary:focus-visible { outline: 2px solid #7fd0e6; outline-offset: 2px; }
 .vg-detail .vg-covered .vg-source { margin-top: 2px; }
+.vg-detail .vg-exploited { margin-top: 8px; }
+.vg-exploited b { margin-right: 4px; padding: 1px 7px; border-radius: 4px; background: #e6f0f1; color: #10262e; font-size: 0.8125rem; font-weight: 600; }
 .vg-code { margin: 0; padding: 8px 0; overflow-x: auto; border-radius: 6px; background: #0b1c22; font: 0.8125rem/1.6 "Red Hat Mono", monospace; overflow-wrap: normal; }
 .vg-code span { display: block; width: max-content; min-width: 100%; padding-right: 12px; box-sizing: border-box; white-space: pre; }
 .vg-code .on { background: #2b4a57; box-shadow: inset 3px 0 #7fd0e6; }
@@ -101,7 +104,7 @@ def count(n: int, noun: str, plural: str = "") -> str:
 def headline(fixes: list[dict]) -> str:
     if not fixes:
         return "Nothing open to fix"
-    urgent = sum(f["severity"] in URGENT for f in fixes)
+    urgent = sum(map(is_urgent, fixes))
     return f"{count(len(fixes), 'thing')} to fix, {urgent or 'none'} urgent"
 
 
@@ -109,6 +112,34 @@ def when(timestamp: str) -> str:
     """A stored UTC time in the time zone of the machine that runs the dashboard."""
     at = datetime.fromisoformat(timestamp).astimezone()
     return f"{at.day} {at:%B %Y, %H:%M} {at.tzname()}"
+
+
+def day(timestamp: str) -> str:
+    at = datetime.fromisoformat(timestamp)
+    return f"{at.day} {at:%B %Y}"
+
+
+def exploited_note(rows: list[dict], catalog: dict) -> str:
+    """One sentence on what CISA's list says about these findings. Never reads as an all-clear."""
+    cves = {r["id"]: r["exploited"] for r in rows if r["id"].startswith("CVE-")}
+    if not cves:
+        return ""
+    if not catalog["cves"] and not catalog["released"]:
+        return "CISA's list of exploited vulnerabilities has not been downloaded, so no CVE is marked as exploited."
+    listed = sum(map(bool, cves.values()))
+    found = (f"{listed} of {count(len(cves), 'CVE')} {'is' if listed == 1 else 'are'}" if listed
+             else "The one CVE found is not" if len(cves) == 1 else f"None of the {len(cves)} CVEs is")
+    return (f"{found} on CISA's list of exploited vulnerabilities ({day(catalog['released'])}). "
+            "A CVE missing from the list may still be exploited.")
+
+
+def _exploited(row: dict) -> str:
+    entry = row.get("exploited")
+    if not entry:
+        return ""
+    ransomware = " Ransomware groups have used it." if entry["ransomware"] else ""
+    return (f'<p class="vg-exploited"><b>Exploited</b> Used in real attacks. On <a href="{CATALOG_URL}{esc(row["id"])}" '
+            f'target="_blank" rel="noopener">CISA\'s list</a> since {day(entry["added"])}.{ransomware}</p>')
 
 
 def esc(value) -> str:
@@ -191,6 +222,7 @@ def _covered(item: dict) -> str:
             facts.append(f"fixed in {esc(row['fixed_version'])}" if row.get("fixed_version") else "no fix yet")
         head = f'<span class="t">{severity_mark(f["severity"])}{esc(f["title"])}</span>'
         meta = f'<p class="vg-source">{SEVERITY_LABELS[f["severity"]]}, {", ".join(facts)}</p>'
+        meta += _exploited(row)
         text = _explanation(row)
         entries.append(f"<li><details><summary>{head}</summary>{text}</details>{meta}</li>" if text
                        else f"<li>{head}{meta}</li>")
@@ -220,7 +252,7 @@ def item_detail(item: dict, code: str = ""):
         d = row["decision"]
         facts.append((esc(d["status"]), f"{esc(d['reason'])}<br><small>{when(d['at'])}</small>"))
 
-    body = _steps(item) + _covered(item) + code if grouped else code + _explanation(row)
+    body = _steps(item) + _covered(item) + code if grouped else _exploited(row) + code + _explanation(row)
     st.html(f"""
     <div class="vg-detail">
       <span class="vg-severity">{severity_mark(item["severity"])}{SEVERITY_LABELS[item["severity"]]}</span>

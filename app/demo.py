@@ -20,6 +20,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import kev
 from fixes import hidden_lines
 from sample_data import DEMO_DATA_PATH as OUTPUT, HAND_WRITTEN
 from scanner import run_scanners
@@ -160,6 +161,10 @@ def build() -> dict:
     order = ["SECRET", "CRITICAL", "HIGH", "MEDIUM", "LOW"]
     ranked = sorted(findings.values(), key=lambda x: (
         x["explanation"] is None, order.index(x["severity"]) if x["severity"] in order else 9, x["file"], x["id"]))
+    catalog = kev.download()
+    ids = {f["id"] for f in ranked}
+    catalog["cves"] = {cve: entry for cve, entry in catalog["cves"].items() if cve in ids}
+
     # The code is shown next to the findings, without the lines that hold a secret
     code = {}
     for name, content in SAMPLE_PROJECT.items():
@@ -168,7 +173,7 @@ def build() -> dict:
             code[name] = ["" if n in hidden else text for n, text in enumerate(content.splitlines(), 1)]
     return {"source": "static_demo", "project": "sample-shop",
             "scanned_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "files": sorted(SAMPLE_PROJECT), "code": code, "findings": ranked}
+            "files": sorted(SAMPLE_PROJECT), "code": code, "kev": catalog, "findings": ranked}
 
 def add_llm_output(data: dict) -> None:
     """
