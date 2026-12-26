@@ -42,6 +42,13 @@ def get_findings(severity: Optional[str] = None, source: Optional[str] = None, l
             and (not source or f["source"] == source)]
     return rows[:limit]
 
+def get_code(file: str) -> list[str]:
+    """Lines of a sample file. Lines that hold a secret are blank."""
+    return _load()["code"].get(file, [])
+
+def scanned_at() -> str:
+    return _load()["scanned_at"]
+
 def get_finding(finding_id: str) -> Optional[dict]:
     return next((f for f in get_findings() if f["id"] == finding_id), None)
 

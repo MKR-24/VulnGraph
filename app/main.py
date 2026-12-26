@@ -1,3 +1,6 @@
+import csv
+import io
+from datetime import datetime, timezone
 import streamlit as st
 from neo4j import GraphDatabase
 import os
@@ -16,9 +19,11 @@ from schemas import(
     parse_trivy_results,
     parse_gitleaks_findings
 )
+import fixes
 import sample_data
+import triage
 import ui
-from graph_view import attack_graph
+from graph_view import attack_graph, by_file
 from sample_data import DEMO_MODE
 
 def is_neo4j_available() -> bool:
@@ -60,7 +65,15 @@ def clear_and_load_data():
     # One transaction: if loading fails halfway, the previous graph is restored
     with get_driver().session() as session:
         session.execute_write(_load_findings, findings)
+        session.execute_write(_record_scan, list(findings), errors)
     return findings, errors
+
+def _record_scan(tx, succeeded, errors):
+    """Remember per scanner when it last worked, because a failed one leaves older findings in place."""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    tx.run("UNWIND $names AS name MERGE (s:Scanner {name: name}) SET s.finished_at = $now, s.error = null",
+           names=succeeded, now=now).consume()
+    tx.run("UNWIND $names AS name MERGE (s:Scanner {name: name}) SET s.error = 'failed'", names=list(errors)).consume()
 
 def _load_findings(tx, findings):
     from scanner import is_excluded
@@ -114,7 +127,7 @@ def _load_findings(tx, findings):
 
     #TRIVY
     trivy_valid,trivy_failed=parse_trivy_results(findings.get("trivy", []))
-    for finding in trivy_valid:
+    for finding in (f for f in trivy_valid if not f.is_secret):
         target_path = normalize_path(finding.file_path)
         if not target_path or is_excluded(target_path):
             continue
@@ -122,16 +135,18 @@ def _load_findings(tx, findings):
             MERGE (f:File {path: $file_path})
             MERGE (v:Vulnerability {id: $vuln_id, source: 'trivy'})
             SET v.severity = $severity, v.title = $title,v.pkg_name=$pkg_name,v.fixed_version=$fixed_version
-            MERGE (f)-[:HAS_VULNERABILITY]->(v)
+            MERGE (f)-[r:HAS_VULNERABILITY]->(v)
+            SET r.pkg_name = $pkg_name, r.fixed_version = $fixed_version, r.installed_version = $installed_version
         """,
             file_path=target_path,
             vuln_id=finding.finding_id,
             severity=finding.severity.value,
             title=finding.title or "",
             pkg_name=finding.pkg_name or "",
-            fixed_version=finding.fixed_version or ""
+            fixed_version=finding.fixed_version or "",
+            installed_version=finding.installed_version or ""
         ).consume()
-    trivy_secrets = [f for f in trivy_valid if not f.finding_id.startswith("CVE-")]
+    trivy_secrets = [f for f in trivy_valid if f.is_secret]
     for finding in trivy_secrets:
         target_path=normalize_path(finding.file_path)
         if not target_path or is_excluded(target_path):
@@ -140,8 +155,10 @@ def _load_findings(tx, findings):
             MERGE (f: File {path: $path})
             MERGE (s:Secret {rule: $rule_id, source: 'trivy'})
             SET s.match= $match
-            MERGE (f)-[:CONTAINS]->(s)
-        """, path=target_path,rule_id=finding.finding_id,match=finding.text[:100]).consume()
+            MERGE (f)-[r:CONTAINS]->(s)
+            SET r.lines = coalesce(r.lines, []) + $lines
+        """, path=target_path,rule_id=finding.finding_id,match=finding.text[:100],
+            lines=[finding.line_number] if finding.line_number else []).consume()
 
     # Whatever was not re-linked above is gone from the codebase
     tx.run("""
@@ -189,11 +206,30 @@ def get_findings() -> list[dict]:
                 coalesce(r.lines, []) AS lines,
                 coalesce(n.text, n.title, '') AS text,
                 n.cwe AS cwe,
+                n.confidence AS confidence,
+                coalesce(r.pkg_name, n.pkg_name) AS pkg_name,
+                r.installed_version AS installed_version,
+                coalesce(r.fixed_version, n.fixed_version) AS fixed_version,
                 n.explanation AS explanation,
                 n.why_dangerous AS why_dangerous,
                 n.fix AS fix,
                 n.llm_model AS llm_model
         """)]
+
+def get_decisions(live: bool) -> dict[str, dict]:
+    """Findings someone decided not to fix. Without a database they last as long as the browser tab."""
+    if live:
+        with get_driver().session() as session:
+            return triage.load(session)
+    return st.session_state.setdefault("decisions", {})
+
+def get_scanners(live: bool) -> list[dict]:
+    """When each scanner last finished, and whether its latest run failed."""
+    if not live:
+        return [{"name": name, "finished_at": sample_data.scanned_at(), "failed": False} for name in ui.SCANNERS]
+    with get_driver().session() as session:
+        return [dict(r) for r in session.run(
+            "MATCH (s:Scanner) RETURN s.name AS name, s.finished_at AS finished_at, s.error IS NOT NULL AS failed ORDER BY name")]
 
 @st.cache_data(ttl=10)
 def ollama_status():
@@ -263,27 +299,183 @@ def patch_action(finding: dict):
 
 #Findings page
 
-MAX_GRAPH_FINDINGS = 60
+MAX_ITEMS = 60
+VIEWS = {"fixes": ":material/build: Fixes", "findings": ":material/hub: Findings", "table": ":material/table: Table"}
 
-def pick_finding():
-    st.session_state["selected"] = st.session_state["graph"].picked
+def select(item_id: str):
+    # In the address too, so that a link to one item can be shared
+    st.session_state["selected"] = item_id
+    st.query_params["item"] = item_id
 
-def severity_filter(findings: list[dict]) -> list[dict]:
-    nodes = {f["node_id"]: f["severity"] for f in findings}
-    present = [s for s in ui.SEVERITIES if s in nodes.values()]
-    marks = {"CRITICAL": ":red[●]", "HIGH": ":orange[●]", "SECRET": ":violet[◆]", "MEDIUM": ":yellow[●]", "LOW": ":green[●]"}
-    chosen = st.pills(
-        "Show only", present, selection_mode="multi", key="severities",
-        format_func=lambda s: f"{marks[s]} {ui.SEVERITY_LABELS[s]} {list(nodes.values()).count(s)}")
-    return [f for f in findings if f["severity"] in chosen] if chosen else findings
+def pick_in_graph(key: str):
+    select(st.session_state[key].picked)
 
-def most_urgent(findings: list[dict], limit: int) -> list[dict]:
-    keep = list(dict.fromkeys(f["node_id"] for f in sorted(findings, key=ui.severity_rank)))[:limit]
-    return [f for f in findings if f["node_id"] in keep]
+def pick_in_table():
+    chosen = st.session_state["table"].selection.rows
+    if chosen:
+        select(st.session_state["table_ids"][chosen[0]])
+
+def keep_view():
+    # Clicking the active segment clears it
+    if st.session_state["view"]:
+        st.session_state["last_view"] = st.session_state["view"]
+    else:
+        st.session_state["view"] = st.session_state.get("last_view", "fixes")
+
+def toolbar(dismissed: int) -> tuple[str, str, list[str], bool]:
+    """Returns (view, search, severities, whether to show dismissed findings)."""
+    if "view" not in st.session_state:
+        # A shared link opens the view its item belongs to
+        shared = st.query_params.get("item", "")
+        st.session_state["view"] = "findings" if shared.startswith("finding:") else "fixes"
+        st.session_state["last_view"] = st.session_state["view"]
+        st.session_state["selected"] = shared
+    marks = {"SECRET": ":violet[◆]", "CRITICAL": ":red[●]", "HIGH": ":orange[●]",
+             "MEDIUM": ":yellow[●]", "LOW": ":green[●]", "UNKNOWN": ":gray[●]"}
+    with st.container(horizontal=True, vertical_alignment="center", key="toolbar"):
+        st.segmented_control("View", list(VIEWS), key="view", format_func=VIEWS.get, on_change=keep_view,
+                             label_visibility="collapsed")
+        search = st.text_input("Search", key="search", icon=":material/search:", width=300, label_visibility="collapsed",
+                               placeholder="CVE, file, package or CWE")
+        severities = st.pills("Severity", fixes.PRIORITY[:5], key="severities", selection_mode="multi",
+                              format_func=lambda s: f"{marks[s]} {ui.SEVERITY_LABELS[s]}", label_visibility="collapsed")
+        show_dismissed = dismissed and st.toggle(
+            f"Dismissed ({dismissed})", key="show_dismissed")
+    return st.session_state["view"], search, severities, bool(show_dismissed)
+
+def resolve_selection(items: list[dict]) -> dict:
+    """The selected item, or after a change of view the one that covers the same finding."""
+    selected = next((i for i in items if i["id"] == st.session_state.get("selected")), None)
+    if not selected:
+        before = st.session_state.get("selected_rows", set())
+        selected = next((i for i in items if before & {fixes.row_key(r) for r in i["rows"]}), items[0])
+        st.session_state["selected"] = selected["id"]
+    st.session_state["selected_rows"] = {fixes.row_key(r) for r in selected["rows"]}
+    return selected
+
+def as_csv(items: list[dict]) -> bytes:
+    def cell(value):
+        # Spreadsheets run cells that start like a formula, and file names come from the scanned code
+        text = str(value or "")
+        return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["Severity", "Finding", "Rule", "File", "Lines", "Scanner", "Package", "Installed", "Fixed in",
+                     "Weakness", "Confidence", "Status", "Reason"])
+    for item in items:
+        for r in item["rows"]:
+            decision = r.get("decision") or {}
+            writer.writerow(map(cell, [
+                ui.SEVERITY_LABELS[item["severity"]], item["title"], r["id"], r["file"],
+                " ".join(str(n) for n in r["lines"] if n), ui.SCANNERS.get(r["source"], r["source"]), r["pkg_name"],
+                r["installed_version"], r["fixed_version"], r["cwe"], r["confidence"],
+                decision.get("status", "Open"), decision.get("reason")]))
+    return out.getvalue().encode("utf-8-sig")
+
+def findings_table(items: list[dict]):
+    rows = [(item, r) for item in items for r in item["rows"]]
+    st.session_state["table_ids"] = [item["id"] for item, _ in rows]
+    st.dataframe([{
+        "Severity": ui.SEVERITY_LABELS[item["severity"]],
+        "Finding": item["title"],
+        "File": r["file"],
+        "Line": min((n for n in r["lines"] if n), default=None),
+        "Rule": r["id"],
+        "Fixed in": r["fixed_version"] or "",
+    } for item, r in rows], key="table", on_select=pick_in_table, selection_mode="single-row", hide_index=True,
+        height=min(38 + 35 * len(rows), 640), column_config={
+            "Finding": st.column_config.TextColumn(width="medium"), "Line": st.column_config.NumberColumn(width=60)})
+    st.download_button("Download CSV", as_csv(items), "vulngraph-findings.csv", "text/csv", icon=":material/download:",
+                       on_click="ignore")
+
+def code_for(item: dict, findings: list[dict], live: bool) -> str:
+    """The flagged code as HTML. Empty for secrets, and when the file can't be read."""
+    row = item["rows"][0]
+    if item["severity"] == "SECRET":
+        return ""
+    hidden = fixes.hidden_lines(row["file"], findings)
+    if hidden is None:
+        return ""
+    from tools import BASE_DIR as project, package_line, read_lines, resolve_project_file
+    try:
+        code = read_lines(resolve_project_file(row["file"], project)) if live else sample_data.get_code(row["file"])
+    except OSError:
+        return ""
+    lines = [n for n in row["lines"] if n]
+    line = package_line(code, row["pkg_name"]) if row["pkg_name"] else min(lines, default=None)
+    return ui.code_excerpt(row["file"], fixes.excerpt(code, line, hidden)) if line else ""
+
+def reopen(rows: list[dict], live: bool, is_last: bool):
+    if live:
+        with get_driver().session() as session:
+            triage.remove(session, rows)
+    else:
+        for r in rows:
+            st.session_state["decisions"].pop(fixes.row_key(r), None)
+    if is_last:
+        st.session_state["show_dismissed"] = False
+
+def dismiss(item: dict, live: bool):
+    status, reason = (st.session_state[f"{field}_{item['id']}"] for field in ("status", "reason"))
+    if not reason.strip():
+        st.session_state["reason_missing"] = True
+        return
+    decided = triage.decide(item["rows"], status, reason)
+    if live:
+        with get_driver().session() as session:
+            triage.save(session, decided)
+    else:
+        st.session_state["decisions"].update(decided)
+
+def triage_actions(item: dict, live: bool, is_last: bool):
+    if item["rows"][0].get("decision"):
+        st.button("Reopen", icon=":material/undo:", on_click=reopen, args=(item["rows"], live, is_last))
+        return
+    with st.popover("Dismiss", icon=":material/do_not_disturb_on:"):
+        # The keys tie what was typed to this item
+        with st.form(f"dismiss_{item['id']}", border=False):
+            st.radio("Why is this not getting fixed?", triage.STATUSES, key=f"status_{item['id']}")
+            st.text_area("Reason", height=80, placeholder="For whoever reads this next", key=f"reason_{item['id']}")
+            st.caption("It opens again if a later scan finds it in more places."
+                       + ("" if live else " In this demo, decisions last until you close the tab."))
+            st.form_submit_button("Dismiss", type="primary", on_click=dismiss, args=(item, live))
+            if st.session_state.pop("reason_missing", False):
+                st.error("Write a reason first.")
+
+def render_detail(item: dict, items: list[dict], findings: list[dict], live: bool):
+    row = item["rows"][0]
+    with st.container(border=True, key="finding_detail"):
+        ui.item_detail(item, code_for(item, findings, live))
+        if item["kind"] in ("code", "finding"):
+            if not row["explanation"]:
+                st.caption("No explanation yet. Use Explain findings to write one." if live
+                           else "The demo has no explanation for this finding.")
+            if live and item["severity"] != "SECRET":
+                patch_action(row)
+            elif row.get("patch"):
+                ui.saved_patch(row["patch"])
+        with st.container(horizontal=True):
+            triage_actions(item, live, is_last=len(items) == 1)
+            position = items.index(item) + 1
+            if position < len(items):
+                st.button("Next", icon=":material/arrow_downward:", on_click=select, args=(items[position]["id"],))
+
+def last_scan(scanners: list[dict]) -> str:
+    finished = [s["finished_at"] for s in scanners if s["finished_at"]]
+    return f" Last scan: {ui.when(max(finished))}." if finished else ""
+
+def failed_scanners(scanners: list[dict]):
+    for s in scanners:
+        if s["failed"]:
+            name = ui.SCANNERS.get(s["name"], s["name"])
+            since = f"Its findings are from {ui.when(s['finished_at'])}." if s["finished_at"] else "It has never finished a scan."
+            st.warning(f"{name} failed in the last scan. {since}")
 
 def render_findings(live: bool):
     try:
         stats, findings = get_stats(), get_findings()
+        still_open, dismissed = triage.split(findings, get_decisions(live))
+        scanners = get_scanners(live)
     except Exception as e:
         st.error(f"The findings could not be read from Neo4j: {e}")
         return
@@ -293,9 +485,12 @@ def render_findings(live: bool):
         hint = "" if DEMO_MODE else " Start it with <code>docker compose up -d</code> to see your own scans."
         st.html(f'<p class="vg-notice"><b>{label}</b><span>A small made-up web shop, scanned with the real tools.{hint}</span></p>')
 
-    st.title(ui.headline(stats), anchor=False)
-    st.html(f'<p class="vg-lede">{ui.count(stats["files"], "file")} scanned with Gitleaks, Bandit and Trivy. '
-            "Each line links a file to a problem found in it. Pick a finding to see what it means and how to fix it.</p>")
+    to_fix = fixes.as_fixes(still_open)
+    st.title(ui.headline(to_fix) if findings or stats["files"] else "No scan yet", anchor=False)
+    if to_fix:
+        found = len(fixes.as_findings(still_open))
+        st.html(f'<p class="vg-lede">These cover {ui.count(found, "scanner finding")} in {ui.count(stats["files"], "scanned file")}. '
+                f"Leaked secrets come first because anyone with the code can use them now. The rest follow the scanners' severity.{last_scan(scanners)}</p>")
 
     if live:
         with st.container(horizontal=True, vertical_alignment="center"):
@@ -308,35 +503,37 @@ def render_findings(live: bool):
                 st.caption("Ollama is not running, so findings can't be explained. Start it with `ollama serve`.")
         show_scan_result()
         show_explain_result()
+    failed_scanners(scanners)
 
     if not findings:
         st.info("Nothing to show yet. Run a full scan to fill the graph." if not stats["files"]
                 else "The last scan found nothing in these files.")
         return
 
-    shown = severity_filter(findings)
-    total = len({f["node_id"] for f in shown})
-    if total > MAX_GRAPH_FINDINGS and not st.toggle(f"Show all {total} findings, not only the {MAX_GRAPH_FINDINGS} most severe"):
-        shown = most_urgent(shown, MAX_GRAPH_FINDINGS)
+    view, search, severities, show_dismissed = toolbar(len(fixes.as_findings(dismissed)))
+    rows = dismissed if show_dismissed else still_open
+    every = fixes.as_fixes(rows) if view == "fixes" else fixes.as_findings(rows)
+    items = [i for i in every if fixes.matches(i, search) and (not severities or i["severity"] in severities)]
+    if not items:
+        st.info("Nothing matches the search and severity filter." if every else
+                "Everything is dismissed. Turn on Dismissed to see it.")
+        return
+    if view != "table" and len(items) > MAX_ITEMS and not st.toggle(f"Show all {len(items)}, not only the {MAX_ITEMS} most urgent"):
+        items = items[:MAX_ITEMS]
+    if view == "findings":
+        items = by_file(items)
 
-    ids = [f["node_id"] for f in sorted(shown, key=lambda f: (ui.severity_rank(f), not f["explanation"]))]
-    if st.session_state.get("selected") not in ids:
-        st.session_state["selected"] = ids[0]
-    selected = st.session_state["selected"]
-    rows = [f for f in findings if f["node_id"] == selected]
-
-    detail_col, graph_col = st.columns([5, 10], gap="medium")
-    with detail_col, st.container(border=True, key="finding_detail"):
-        ui.finding_detail(rows)
-        if not rows[0]["explanation"]:
-            st.caption("No explanation yet. Use Explain findings to write one." if live
-                       else "The demo has no explanation for this finding.")
-        if live:
-            patch_action(rows[0])
-        elif rows[0].get("patch"):
-            ui.saved_patch(rows[0]["patch"])
-    with graph_col:
-        attack_graph(shown, selected, key="graph", on_pick=pick_finding)
+    item = resolve_selection(items)
+    list_col, detail_col = st.columns([10, 7], gap="medium")
+    with list_col:
+        if len(items) < len(every):
+            st.caption(f"Showing {len(items)} of {len(every)}")
+        if view == "table":
+            findings_table(items)
+        else:
+            attack_graph(items, item["id"], key=f"graph_{view}", on_pick=lambda: pick_in_graph(f"graph_{view}"))
+    with detail_col:
+        render_detail(item, items, findings, live)
 
 def render_how_it_works():
     st.header("How VulnGraph works", anchor=False)

@@ -173,6 +173,12 @@ python app/llm.py
 python app/agent.py --finding B404
 ```
 
+### Work through the findings
+
+The dashboard opens on **Fixes**: one entry per piece of work instead of one per scanner alert, so all CVEs of a package are one upgrade. Leaked secrets come first, then the scanners' severity. **Findings** and **Table** show every alert, and the table exports to CSV.
+
+Use **Dismiss** for an accepted risk or a false positive. The reason is stored in Neo4j and survives a rescan. The finding opens again if a later scan sees it in another file or on more lines.
+
 ---
 
 ## MCP Server (Claude Desktop)
@@ -321,6 +327,8 @@ VulnGraph/
 │   ├── agent.py         # Deterministic agentic pipeline
 │   ├── tools.py         # Agent tool implementations
 │   ├── mcp_server.py    # MCP server
+│   ├── fixes.py         # Groups findings into fixes, most urgent first
+│   ├── triage.py        # Dismissed findings and their reasons
 │   ├── ui.py            # Dashboard styles and wording
 │   ├── graph_view.py    # Attack graph component
 │   └── app_pages/

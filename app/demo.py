@@ -17,8 +17,10 @@ import random
 import re
 import string
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
+from fixes import hidden_lines
 from sample_data import DEMO_DATA_PATH as OUTPUT, HAND_WRITTEN
 from scanner import run_scanners
 from schemas import parse_bandit_findings, parse_gitleaks_findings, parse_trivy_results
@@ -132,7 +134,7 @@ def build() -> dict:
     findings = {}
     for f in parsed:
         file = f.file_path.removeprefix(prefix)
-        is_secret = f.source.value == "gitleaks" or (f.source.value == "trivy" and not f.pkg_name)
+        is_secret = f.is_secret
         # Like the graph: one entry per file and rule, with every line it was seen on
         entry = findings.setdefault((file, f.source.value, f.finding_id), {
             "file": file,
@@ -144,6 +146,8 @@ def build() -> dict:
             # Matched text is left out for secrets, and Bandit quotes hardcoded passwords in its message
             "text": "" if is_secret else re.sub(r"(password: )'.*'", r"\1'***'", f.title or f.text),
             "cwe": f.cwe or ("CWE-798" if is_secret else None),
+            "confidence": f.confidence, "pkg_name": f.pkg_name,
+            "installed_version": f.installed_version, "fixed_version": f.fixed_version,
             "explanation": None, "why_dangerous": None, "fix": None, "llm_model": None, "patch": None,
         })
         if f.line_number:
@@ -156,7 +160,15 @@ def build() -> dict:
     order = ["SECRET", "CRITICAL", "HIGH", "MEDIUM", "LOW"]
     ranked = sorted(findings.values(), key=lambda x: (
         x["explanation"] is None, order.index(x["severity"]) if x["severity"] in order else 9, x["file"], x["id"]))
-    return {"source": "static_demo", "project": "sample-shop", "files": sorted(SAMPLE_PROJECT), "findings": ranked}
+    # The code is shown next to the findings, without the lines that hold a secret
+    code = {}
+    for name, content in SAMPLE_PROJECT.items():
+        hidden = hidden_lines(name, ranked)
+        if hidden is not None:
+            code[name] = ["" if n in hidden else text for n, text in enumerate(content.splitlines(), 1)]
+    return {"source": "static_demo", "project": "sample-shop",
+            "scanned_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "files": sorted(SAMPLE_PROJECT), "code": code, "findings": ranked}
 
 def add_llm_output(data: dict) -> None:
     """

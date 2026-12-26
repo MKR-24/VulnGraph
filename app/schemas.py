@@ -121,6 +121,7 @@ class TrivyVuln(BaseModel):
 class TrivySecret(BaseModel):
     RuleID: str="UNKNOWN"
     Match:Optional[str]=None
+    StartLine: Optional[int]=None
     Severity:str="UNKNOWN"
 
     @field_validator("Severity")
@@ -228,6 +229,8 @@ class NormalizedFinding(BaseModel):
     confidence:  Optional[str] = None        # Bandit confidence level
     pkg_name:    Optional[str] = None        # Trivy package name
     fixed_version: Optional[str] = None     # Trivy fix version
+    installed_version: Optional[str] = None # Trivy installed version
+    is_secret:   bool          = False       # leaked credential, not a vulnerability
 
     @field_validator("file_path")
     @classmethod
@@ -301,6 +304,7 @@ def parse_trivy_results(raw_results: list[dict]) -> tuple[list[NormalizedFinding
                         title=vuln.Title or "",
                         pkg_name=vuln.PkgName,
                         fixed_version=vuln.FixedVersion,
+                        installed_version=vuln.InstalledVersion,
                     )
                     valid.append(normalized)
                 except Exception as e:
@@ -315,6 +319,8 @@ def parse_trivy_results(raw_results: list[dict]) -> tuple[list[NormalizedFinding
                         source=ScannerSource.TRIVY,
                         file_path=result.Target,
                         text=secret.Match or "",
+                        line_number=secret.StartLine,
+                        is_secret=True,
                     )
                     valid.append(normalized)
                 except Exception as e:
@@ -350,6 +356,7 @@ def parse_gitleaks_findings(raw_findings: list[dict]) -> tuple[list[NormalizedFi
                 file_path=finding.File,
                 line_number=finding.StartLine,
                 text=f"Secret matched rule: {finding.RuleID}",
+                is_secret=True,
             )
             valid.append(normalized)
         except Exception as e:
