@@ -92,6 +92,14 @@ def test_local_start_with_results_goes_to_the_findings(stubbed, monkeypatch):
     app = local_app(monkeypatch, files=3)
     assert not app.exception and "Scan again" in [b.label for b in app.button]
 
+def test_start_opens_after_coming_to_the_findings_directly(stubbed, monkeypatch):
+    app = open_findings(local_app(monkeypatch, files=3))
+    app.session_state["seen_start"] = False
+    app.run()
+    app._page_hash = ""
+    app.run()
+    assert not app.exception and app.title[0].value == "Scan another project"
+
 SHOP = {"id": "a" * 16, "name": "shop", "path": "/home/me/shop", "url": None, "scanned_at": "2026-02-01T00:00:00+00:00"}
 
 def test_opens_the_project_scanned_last_and_can_change(stubbed, monkeypatch):

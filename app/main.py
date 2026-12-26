@@ -629,6 +629,8 @@ def render_findings(live: bool):
         render_detail(item, items, findings, project)
 
 def findings_page():
+    # Someone who came here directly and then picks Start in the menu wants to see it
+    st.session_state["seen_start"] = True
     render_findings(is_neo4j_available())
 
 #Start page
