@@ -1,7 +1,7 @@
 {
   "source": "static_demo",
   "project": "sample-shop",
-  "scanned_at": "2026-12-25T23:51:23+00:00",
+  "scanned_at": "2026-12-26T00:02:09+00:00",
   "files": [
     "requirements.txt",
     "shop/accounts.py",
@@ -48,6 +48,12 @@
       "Jinja2==2.11.2",
       "requests==2.19.1"
     ]
+  },
+  "kev": {
+    "released": "2026-12-23T17:48:01+00:00",
+    "checked_at": "2026-12-26T00:02:09+00:00",
+    "failed": false,
+    "cves": {}
   },
   "findings": [
     {

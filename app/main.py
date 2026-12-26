@@ -1,6 +1,6 @@
 import csv
 import io
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import streamlit as st
 from neo4j import GraphDatabase
 import os
@@ -20,6 +20,7 @@ from schemas import(
     parse_gitleaks_findings
 )
 import fixes
+import kev
 import sample_data
 import triage
 import ui
@@ -66,6 +67,7 @@ def clear_and_load_data():
     with get_driver().session() as session:
         session.execute_write(_load_findings, findings)
         session.execute_write(_record_scan, list(findings), errors)
+    kev.update()
     return findings, errors
 
 def _record_scan(tx, succeeded, errors):
@@ -322,7 +324,7 @@ def keep_view():
     else:
         st.session_state["view"] = st.session_state.get("last_view", "fixes")
 
-def toolbar(dismissed: int) -> tuple[str, str, list[str], bool]:
+def toolbar(dismissed: int, any_exploited: bool) -> tuple[str, str, list[str], bool]:
     """Returns (view, search, severities, whether to show dismissed findings)."""
     if "view" not in st.session_state:
         # A shared link opens the view its item belongs to
@@ -337,8 +339,8 @@ def toolbar(dismissed: int) -> tuple[str, str, list[str], bool]:
                              label_visibility="collapsed")
         search = st.text_input("Search", key="search", icon=":material/search:", width=300, label_visibility="collapsed",
                                placeholder="CVE, file, package or CWE")
-        severities = st.pills("Severity", fixes.PRIORITY[:5], key="severities", selection_mode="multi",
-                              format_func=lambda s: f"{marks[s]} {ui.SEVERITY_LABELS[s]}", label_visibility="collapsed")
+        severities = st.pills("Severity", (["EXPLOITED"] if any_exploited else []) + fixes.PRIORITY[:5], key="severities", selection_mode="multi",
+                              format_func=lambda s: "Exploited" if s == "EXPLOITED" else f"{marks[s]} {ui.SEVERITY_LABELS[s]}", label_visibility="collapsed")
         show_dismissed = dismissed and st.toggle(
             f"Dismissed ({dismissed})", key="show_dismissed")
     return st.session_state["view"], search, severities, bool(show_dismissed)
@@ -361,14 +363,15 @@ def as_csv(items: list[dict]) -> bytes:
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(["Severity", "Finding", "Rule", "File", "Lines", "Scanner", "Package", "Installed", "Fixed in",
-                     "Weakness", "Confidence", "Status", "Reason"])
+                     "On CISA list since", "Weakness", "Confidence", "Status", "Reason"])
     for item in items:
         for r in item["rows"]:
             decision = r.get("decision") or {}
             writer.writerow(map(cell, [
                 ui.SEVERITY_LABELS[item["severity"]], item["title"], r["id"], r["file"],
                 " ".join(str(n) for n in r["lines"] if n), ui.SCANNERS.get(r["source"], r["source"]), r["pkg_name"],
-                r["installed_version"], r["fixed_version"], r["cwe"], r["confidence"],
+                r["installed_version"], r["fixed_version"],
+                (r["exploited"] or {}).get("added"), r["cwe"], r["confidence"],
                 decision.get("status", "Open"), decision.get("reason")]))
     return out.getvalue().encode("utf-8-sig")
 
@@ -376,7 +379,7 @@ def findings_table(items: list[dict]):
     rows = [(item, r) for item in items for r in item["rows"]]
     st.session_state["table_ids"] = [item["id"] for item, _ in rows]
     st.dataframe([{
-        "Severity": ui.SEVERITY_LABELS[item["severity"]],
+        "Severity": ui.SEVERITY_LABELS[item["severity"]] + (", exploited" if r["exploited"] else ""),
         "Finding": item["title"],
         "File": r["file"],
         "Line": min((n for n in r["lines"] if n), default=None),
@@ -436,7 +439,7 @@ def triage_actions(item: dict, live: bool, is_last: bool):
         with st.form(f"dismiss_{item['id']}", border=False):
             st.radio("Why is this not getting fixed?", triage.STATUSES, key=f"status_{item['id']}")
             st.text_area("Reason", height=80, placeholder="For whoever reads this next", key=f"reason_{item['id']}")
-            st.caption("It opens again if a later scan finds it in more places."
+            st.caption("It opens again if a later scan finds it in more places, or CISA lists it as used in attacks."
                        + ("" if live else " In this demo, decisions last until you close the tab."))
             st.form_submit_button("Dismiss", type="primary", on_click=dismiss, args=(item, live))
             if st.session_state.pop("reason_missing", False):
@@ -473,7 +476,8 @@ def failed_scanners(scanners: list[dict]):
 
 def render_findings(live: bool):
     try:
-        stats, findings = get_stats(), get_findings()
+        catalog = kev.load() if live else sample_data.get_kev()
+        stats, findings = get_stats(), kev.mark(get_findings(), catalog)
         still_open, dismissed = triage.split(findings, get_decisions(live))
         scanners = get_scanners(live)
     except Exception as e:
@@ -490,30 +494,40 @@ def render_findings(live: bool):
     if to_fix:
         found = len(fixes.as_findings(still_open))
         st.html(f'<p class="vg-lede">These cover {ui.count(found, "scanner finding")} in {ui.count(stats["files"], "scanned file")}. '
-                f"Leaked secrets come first because anyone with the code can use them now. The rest follow the scanners' severity.{last_scan(scanners)}</p>")
+                f"Leaked secrets come first because anyone with the code can use them now, then CVEs known to be used in attacks. The rest follow the scanners' severity.{last_scan(scanners)}</p>")
+        if note := ui.exploited_note(still_open, catalog):
+            st.html(f'<p class="vg-lede">{note}</p>')
 
     if live:
         with st.container(horizontal=True, vertical_alignment="center"):
             scan_button()
             if ollama_status():
                 explain_button()
+            # New CVEs join CISA's list without anything changing in the code
             if st.button("Refresh", icon=":material/refresh:"):
+                with st.spinner("Checking CISA's list of exploited vulnerabilities"):
+                    kev.update(max_age=timedelta(hours=1))
                 st.rerun()
             if not ollama_status():
                 st.caption("Ollama is not running, so findings can't be explained. Start it with `ollama serve`.")
         show_scan_result()
         show_explain_result()
     failed_scanners(scanners)
+    if catalog["failed"]:
+        st.warning("CISA's list of exploited vulnerabilities could not be downloaded. "
+                   + ("The last saved copy is in use." if catalog["cves"] else "Use Refresh to try again."))
 
     if not findings:
         st.info("Nothing to show yet. Run a full scan to fill the graph." if not stats["files"]
                 else "The last scan found nothing in these files.")
         return
 
-    view, search, severities, show_dismissed = toolbar(len(fixes.as_findings(dismissed)))
+    view, search, severities, show_dismissed = toolbar(
+        len(fixes.as_findings(dismissed)), any(r["exploited"] for r in findings))
     rows = dismissed if show_dismissed else still_open
     every = fixes.as_fixes(rows) if view == "fixes" else fixes.as_findings(rows)
-    items = [i for i in every if fixes.matches(i, search) and (not severities or i["severity"] in severities)]
+    items = [i for i in every if fixes.matches(i, search) and (
+        not severities or i["severity"] in severities or ("EXPLOITED" in severities and i["exploited"]))]
     if not items:
         st.info("Nothing matches the search and severity filter." if every else
                 "Everything is dismissed. Turn on Dismissed to see it.")

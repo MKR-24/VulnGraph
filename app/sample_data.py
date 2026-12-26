@@ -46,6 +46,10 @@ def get_code(file: str) -> list[str]:
     """Lines of a sample file. Lines that hold a secret are blank."""
     return _load()["code"].get(file, [])
 
+def get_kev() -> dict:
+    """What CISA's list said about the sample findings when they were scanned."""
+    return _load()["kev"]
+
 def scanned_at() -> str:
     return _load()["scanned_at"]
 

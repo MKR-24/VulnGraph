@@ -3,7 +3,7 @@ triage.py - Findings that someone decided not to fix, with the reason
 
 A decision is stored per finding and file, apart from the scan results, so it survives a rescan.
 It covers only what was known at the time: the same rule in another file, or on more lines
-of the same file, is open again.
+of the same file, is open again. So is a CVE that CISA has since listed as used in attacks.
 """
 from datetime import datetime, timezone
 
@@ -16,7 +16,8 @@ def decide(rows: list[dict], status: str, reason: str) -> dict[str, dict]:
     if status not in STATUSES or not reason.strip():
         raise ValueError("A decision needs a status and a reason")
     at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    return {row_key(r): {"status": status, "reason": reason.strip(), "at": at, "hits": len(r.get("lines") or [])}
+    return {row_key(r): {"status": status, "reason": reason.strip(), "at": at, "hits": len(r.get("lines") or []),
+                         "exploited": bool(r.get("exploited"))}
             for r in rows}
 
 
@@ -25,7 +26,8 @@ def split(rows: list[dict], decisions: dict[str, dict]) -> tuple[list[dict], lis
     still_open, dismissed = [], []
     for r in rows:
         decision = decisions.get(row_key(r))
-        if decision and len(r.get("lines") or []) <= decision["hits"]:
+        is_news = r.get("exploited") and not (decision or {}).get("exploited")
+        if decision and not is_news and len(r.get("lines") or []) <= decision["hits"]:
             dismissed.append({**r, "decision": decision})
         else:
             still_open.append(r)
@@ -35,8 +37,9 @@ def split(rows: list[dict], decisions: dict[str, dict]) -> tuple[list[dict], lis
 # Storage in Neo4j. The nodes have no links, so the graph views and counts never include them.
 
 def load(session) -> dict[str, dict]:
-    return {r["key"]: {k: r[k] for k in ("status", "reason", "at", "hits")} for r in session.run(
-        "MATCH (d:Decision) RETURN d.key AS key, d.status AS status, d.reason AS reason, d.at AS at, d.hits AS hits")}
+    return {r["key"]: {k: r[k] for k in ("status", "reason", "at", "hits", "exploited")} for r in session.run(
+        "MATCH (d:Decision) RETURN d.key AS key, d.status AS status, d.reason AS reason, d.at AS at, "
+        "d.hits AS hits, d.exploited AS exploited")}
 
 
 def save(session, decisions: dict[str, dict]):
