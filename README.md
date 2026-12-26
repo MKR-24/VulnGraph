@@ -180,9 +180,11 @@ python app/agent.py --finding B404
 
 On a new installation the dashboard opens on **Start**, which shows what a scan still needs. Once there are results it opens on **Findings**, with the project that was scanned last.
 
-The list shows **Fixes** first: one entry per piece of work instead of one per scanner alert, so all CVEs of a package are one upgrade. Leaked secrets come first, then CVEs on [CISA's list of known exploited vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), then the scanners' severity. **Findings** and **Table** show every alert, and the table exports to CSV.
+The list shows **Fixes** first: one entry per piece of work instead of one per scanner alert, so all CVEs of a package are one upgrade. Leaked secrets come first, then CVEs on [CISA's list of known exploited vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), then the scanners' severity. **Findings** and **Table** show every alert, and the table exports to CSV. The address in the browser keeps the view, the open item and the filters, so you can bookmark or share it.
 
-Use **Dismiss** for an accepted risk or a false positive. The reason is stored in Neo4j and survives a rescan. The finding opens again if a later scan sees it in another file or on more lines, or if CISA adds the CVE to its list.
+A finding in several places lists all of them. Choose one to see its code, and to draft a patch for that file.
+
+Use **Dismiss** for an accepted risk or a false positive. The next item opens, and **Undo** brings the last one back. The reason is stored in Neo4j and survives a rescan. The finding opens again if a later scan sees it in another file or on more lines, or if CISA adds the CVE to its list.
 
 CISA's list is downloaded with every scan and by **Refresh**, and saved in `data/kev.json`. Without a connection the saved copy stays in use. The list is not complete, so a CVE missing from it may still be exploited.
 

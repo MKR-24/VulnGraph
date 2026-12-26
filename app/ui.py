@@ -9,7 +9,7 @@ from datetime import datetime
 
 import streamlit as st
 
-from fixes import as_findings, is_major_upgrade, is_urgent, plain_title
+from fixes import as_findings, is_major_upgrade, is_urgent, lines_of, plain_title
 from kev import CATALOG_URL
 from sample_data import source_label
 
@@ -65,17 +65,30 @@ _CSS = """
 .vg-covered > li { margin: 0; padding: 8px 0; border-top: 1px solid #2c4c58; }
 .vg-covered .t i { display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; }
 .vg-covered .t i.secret { border-radius: 1px; transform: rotate(45deg) scale(0.85); }
-.vg-covered summary { cursor: pointer; }
-.vg-covered summary:focus-visible { outline: 2px solid #7fd0e6; outline-offset: 2px; }
+.vg-lede p { margin: 0; }
+.vg-order p { margin: 6px 0 0; }
+.vg-order summary, .vg-detail dd summary { color: #7fd0e6; }
+:is(.vg-covered, .vg-order, .vg-detail dd) summary { width: fit-content; cursor: pointer; }
+.vg-undo { margin: 0; }
+.st-key-undo_notice { padding: 8px 14px; border-radius: 6px; background: #1d3b46; }
+[data-testid="stLayoutWrapper"]:has(> .st-key-back_to_list) { display: none; }
+.st-key-browser_bridge { position: absolute; height: 0; }
+.vg-back { display: block; padding: 10px 0; }
+:is(.vg-covered, .vg-order, .vg-detail dd) summary:focus-visible, .vg-back:focus-visible, [data-testid="stTopNavLink"]:focus-visible { outline: 2px solid #7fd0e6; outline-offset: 2px; }
 .vg-detail .vg-covered .vg-source { margin-top: 2px; }
 .vg-detail .vg-exploited { margin-top: 8px; }
 .vg-exploited b { margin-right: 4px; padding: 1px 7px; border-radius: 4px; background: #e6f0f1; color: #10262e; font-size: 0.8125rem; font-weight: 600; }
-.vg-code { margin: 0; padding: 8px 0; overflow-x: auto; border-radius: 6px; background: #0b1c22; font: 0.8125rem/1.6 "Red Hat Mono", monospace; overflow-wrap: normal; }
-.vg-code span { display: block; width: max-content; min-width: 100%; padding-right: 12px; box-sizing: border-box; white-space: pre; }
+.vg-code { margin: 0; padding: 8px 0; border-radius: 6px; background: #0b1c22; font: 0.8125rem/1.6 "Red Hat Mono", monospace; overflow-wrap: normal; }
+/* Long lines wrap below their own text, because the part that matters is often at the end */
+.vg-code span { display: block; padding: 0 12px 0 3.5rem; text-indent: -3.5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .vg-code .on { background: #2b4a57; box-shadow: inset 3px 0 #7fd0e6; }
-.vg-code b { display: inline-block; width: 2.75rem; margin-right: 12px; text-align: right; font-weight: 400; color: #a3bac1; user-select: none; }
+.vg-code b { display: inline-block; width: 2.75rem; margin-right: 0.75rem; text-align: right; text-indent: 0; font-weight: 400; color: #a3bac1; user-select: none; }
 /* The theme's blue is too dark for text */
 :is([data-testid="stBaseButton-segmented_controlActive"], [data-testid="stBaseButton-pillsActive"]) { color: #e6f0f1; background: #234552; }
+
+/* The outline of a control needs a contrast of 3 to be seen */
+[data-testid="stTextInputRootElement"], [data-testid="stMain"] [data-baseweb="select"] > div { border-color: #64879a; }
+[data-testid="stExpandSidebarButton"]::after { content: "Menu"; margin-left: 4px; color: #e6f0f1; font-size: 1rem; }
 
 .vg-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 24px 32px; margin: 0; padding: 0 !important; list-style: none; counter-reset: step; }
 .vg-steps li { counter-increment: step; margin: 0; }
@@ -96,8 +109,17 @@ _CSS = """
   [data-testid="stColumn"]:has(.st-key-finding_detail) { position: sticky; top: 4.5rem; align-self: flex-start; }
   .st-key-finding_detail { max-height: calc(100vh - 6rem); overflow-y: auto; }
 }
+@media (pointer: coarse) {
+  .st-key-toolbar button, .st-key-finding_detail button, [data-testid="stExpandSidebarButton"] { min-height: 44px; }
+  :is(.vg-covered, .vg-order, .vg-detail dd) summary { padding: 8px 0; }
+}
 @media (max-width: 640px) {
-  [data-testid="stHeading"] h1 { font-size: 1.75rem; }
+  [data-testid="stHeading"] h1 { font-size: 1.5rem; padding: 0; }
+  [data-testid="stMainBlockContainer"] { padding-top: 4rem; }
+  [data-testid="stLayoutWrapper"]:has(> .st-key-back_to_list) { display: flex; position: sticky; top: 3.75rem; z-index: 2; background: #10262e; }
+  /* The severities scroll sideways instead of filling three rows */
+  .st-key-severities [role="group"] { flex-wrap: nowrap; overflow-x: auto; }
+  .st-key-severities [role="group"] > * { flex: none; }
   .vg-weights { grid-template-columns: 1fr; gap: 20px; }
   .vg-weights > div { padding-right: 0; }
   .vg-weights .bar, .vg-weights > div .bar { margin-right: 0; border-radius: 4px !important; }
@@ -204,14 +226,22 @@ def severity_mark(severity: str) -> str:
     return f'<i{shape} style="background:{SEVERITY_COLORS[severity]}"></i>'
 
 
+def _short(entries: list[str], limit: int, separator: str, more: str) -> str:
+    """The first entries, and the rest behind a control that says how many there are."""
+    rest = entries[limit:]
+    if len(rest) < 2:
+        return separator.join(entries)
+    return (separator.join(entries[:limit])
+            + f"<details><summary>{len(rest)} more {more}</summary>{separator.join(rest)}</details>")
+
+
 def _places(rows: list[dict]) -> str:
     places = []
-    for file in list(dict.fromkeys(r["file"] for r in rows))[:5]:
-        lines = sorted({n for r in rows if r["file"] == file for n in r.get("lines") or [] if n})
-        where = f", line{'s' if len(lines) > 1 else ''} {', '.join(map(str, lines[:6]))}" if lines else ""
-        places.append(f"{esc(file)}{where}{' and more' if len(lines) > 6 else ''}")
-    more = len({r["file"] for r in rows}) - len(places)
-    return "<br>".join(places + ([f"and {count(more, 'more file')}"] if more else []))
+    for file in dict.fromkeys(r["file"] for r in rows):
+        lines = sorted({n for r in rows if r["file"] == file for n in lines_of(r)})
+        where = f", line{'s' if len(lines) > 1 else ''} {_short(list(map(str, lines)), 6, ', ', 'lines')}" if lines else ""
+        places.append(f"<div>{esc(file)}{where}</div>")
+    return _short(places, 5, "", "files")
 
 
 def _explanation(row: dict) -> str:
@@ -255,9 +285,9 @@ def _covered(item: dict) -> str:
     for f in as_findings(item["rows"]):
         row = f["rows"][0]
         facts = [scanner_name(row), rule_link(row)]
-        lines = sorted({n for r in f["rows"] for n in r.get("lines") or [] if n})
+        lines = sorted({n for r in f["rows"] for n in lines_of(r)})
         if lines:
-            facts.append(f"line {', '.join(map(str, lines))}")
+            facts.append(f"line{'s' if len(lines) > 1 else ''} {', '.join(map(str, lines))}")
         if row.get("pkg_name"):
             facts.append(f"fixed in {esc(row['fixed_version'])}" if row.get("fixed_version") else "no fix yet")
         head = f'<span class="t">{severity_mark(f["severity"])}{esc(f["title"])}</span>'
@@ -269,8 +299,28 @@ def _covered(item: dict) -> str:
     return f'<h3>Covers {count(len(entries), "finding")}</h3><ul class="vg-covered">{"".join(entries)}</ul>'
 
 
-def item_detail(item: dict, code: str = ""):
-    """The selected fix or finding. code: HTML from code_excerpt()."""
+def back_to_list():
+    """Only visible where the details sit below the list. browser.py handles the click."""
+    with st.container(key="back_to_list"):
+        st.html('<a class="vg-back" href="#">↑ Back to the list</a>')
+
+
+def dismissed_notice(item: dict):
+    st.html(f'<p class="vg-undo">Dismissed “{esc(item["title"])}”.</p>')
+
+
+def list_intro(numbers: str, exploited: str):
+    st.html(f"""
+    <div class="vg-lede"><p>{numbers}</p>
+      <details class="vg-order"><summary>How this list is ordered</summary>
+        <p>Leaked secrets come first because anyone with the code can use them now, then CVEs known to be used in attacks.
+        The rest follow the scanners' severity.</p>
+        {f"<p>{exploited}</p>" if exploited else ""}
+      </details></div>""")
+
+
+def item_facts(item: dict):
+    """What the selected fix or finding is, and where."""
     rows, row = item["rows"], item["rows"][0]
     grouped = item["kind"] in ("secret", "package")
     facts = [("Where", _places(rows))]
@@ -292,21 +342,29 @@ def item_detail(item: dict, code: str = ""):
         d = row["decision"]
         facts.append((esc(d["status"]), f"{esc(d['reason'])}<br><small>{when(d['at'])}</small>"))
 
-    body = _steps(item) + _covered(item) + code if grouped else _exploited(row) + code + _explanation(row)
     st.html(f"""
     <div class="vg-detail">
       <span class="vg-severity">{severity_mark(item["severity"])}{SEVERITY_LABELS[item["severity"]]}</span>
       <h2>{esc(item["title"])}</h2>
       <dl>{''.join(f'<dt>{k}</dt><dd>{v}</dd>' for k, v in facts)}</dl>
-      {body}
     </div>""")
+
+
+def item_body(item: dict, row: dict, code: str):
+    """What to do about it. row: the place that is shown. code: HTML from code_excerpt()."""
+    if item["kind"] in ("secret", "package"):
+        body = _steps(item) + _covered(item) + code
+    else:
+        body = _exploited(row) + code + _explanation(row)
+    if body:
+        st.html(f'<div class="vg-detail">{body}</div>')
 
 
 def code_excerpt(file: str, lines: list[tuple[int, str, bool]]) -> str:
     if not lines:
         return ""
     body = "".join(f'<span{" class=on" if on else ""}><b>{n}</b>{esc(text) or " "}</span>' for n, text, on in lines)
-    return f'<h3>Code in {esc(file)}</h3><pre class="vg-code" tabindex="0">{body}</pre>'
+    return f'<h3>Code in {esc(file)}</h3><pre class="vg-code">{body}</pre>'
 
 
 def saved_patch(patch: dict):

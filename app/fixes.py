@@ -34,6 +34,11 @@ def row_key(row: dict) -> str:
     return f"{row['source']}|{row['id']}|{row['file']}"
 
 
+def lines_of(row: dict) -> list[int]:
+    """The flagged lines, once each. Empty if the scanner names only the file."""
+    return sorted({n for n in row.get("lines") or [] if n})
+
+
 def short_title(row: dict) -> str:
     return SHORT_TITLES.get(row["id"]) or plain_title(row)
 
@@ -171,6 +176,9 @@ def matches(item: dict, search: str) -> bool:
 
 # Code
 
+MAX_LINE = 1000  # characters, for minified files
+
+
 def hidden_lines(file: str, rows: list[dict]) -> Optional[set[int]]:
     """Lines of a file that hold a secret. None if a secret's line is unknown, so no line is safe to show."""
     hidden = set()
@@ -187,6 +195,8 @@ def excerpt(code: list[str], line: int, hidden: set[int], around: int = 3) -> li
     """(line number, text, is the flagged line) around a line, with lines that hold a secret blanked."""
     if not 1 <= line <= len(code):
         return []
+    def shown(n):
+        text = code[n - 1]
+        return "(hidden, contains a secret)" if n in hidden else text[:MAX_LINE] + " …" * (len(text) > MAX_LINE)
     first, last = max(1, line - around), min(len(code), line + around)
-    return [(n, "(hidden, contains a secret)" if n in hidden else code[n - 1][:300], n == line)
-            for n in range(first, last + 1)]
+    return [(n, shown(n), n == line) for n in range(first, last + 1)]
