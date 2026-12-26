@@ -13,8 +13,9 @@ pinned: false
 
 > ⚠️ **The live demo is read-only.** It shows real scanner results for a small, made-up vulnerable project. Scans, LLM explanations, and agent patches need a local installation with Neo4j and Ollama.
 
-**Live Demo**
-- Dashboard: hosted on Streamlit Community Cloud (link to be added after the first deployment)
+**[Open the live demo](https://vulngraph-mkr.streamlit.app/)**
+
+[![The findings page of the demo: a list of ten fixes linked to the files they affect, with steps for the selected one](docs/dashboard.png)](https://vulngraph-mkr.streamlit.app/)
 
 ---
 
@@ -210,7 +211,7 @@ Available tools: `query_attack_graph`, `search_knowledge_base`, `get_file_contex
 
 ## Public Demo
 
-The dashboard runs on [Streamlit Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud) from `main`, with entrypoint `app/main.py`. It installs only `app/requirements.txt` and needs no secrets: without `NEO4J_URI` the dashboard starts in read-only demo mode and shows `app/demo_data.json`. New commits on `main` are deployed automatically.
+The [live demo](https://vulngraph-mkr.streamlit.app/) runs on [Streamlit Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud) from `main`, with entrypoint `app/main.py`. It installs only `app/requirements.txt` and needs no secrets: without `NEO4J_URI` the dashboard starts in read-only demo mode and shows `app/demo_data.json`. New commits on `main` are deployed automatically.
 
 To replace the hand-written example texts with real output from your own model:
 
