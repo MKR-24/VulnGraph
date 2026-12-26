@@ -20,6 +20,7 @@ from schemas import(
     parse_trivy_results,
     parse_gitleaks_findings
 )
+import browser
 import fixes
 import kev
 import projects
@@ -260,18 +261,21 @@ def scanned_projects() -> list[dict]:
     return found if from_this_computer() else [p for p in found if p["id"] == projects.OWN_ID]
 
 def current_project(scanned: list[dict]) -> dict | None:
-    wanted = (st.query_params.get("project"), st.session_state.get("project_id"))
-    return next((p for w in wanted for p in scanned if p["id"] == w), scanned[0] if scanned else None)
+    return next((p for p in scanned if p["id"] == st.session_state.get("project_id")), scanned[0] if scanned else None)
 
 def show_project(project_id: str):
     if st.session_state.get("project_id") != project_id:
-        for key in ("selected", "selected_rows"):
+        for key in ("selected", "selected_rows", "picked", "undo"):
             st.session_state.pop(key, None)
     st.session_state["project_id"] = project_id
 
+def choose_project(project_id: str):
+    show_project(project_id)
+    # From now on in the address, so that a reload stays on it
+    st.session_state["project_chosen"] = True
+
 def pick_project():
-    show_project(st.session_state["project_pick"])
-    st.query_params.clear()
+    choose_project(st.session_state["project_pick"])
 
 def project_label(project: dict, scanned: list[dict]) -> str:
     same_name = sum(p["name"] == project["name"] for p in scanned) > 1
@@ -291,24 +295,30 @@ def scan(project: dict):
     except Exception as e:
         st.session_state["scan_error"] = str(e)
         return
-    st.session_state["scan_result"] = ({k: len(v) for k, v in findings.items()}, errors)
+    st.session_state["scan_result"] = (list(findings), errors)
     show_project(project["id"])
     open_findings()
 
-def show_scan_result():
+def show_scan_error():
     # Kept in session state because st.rerun() clears anything drawn before it
     if "scan_error" in st.session_state:
         st.error(f"Scan failed: {st.session_state.pop('scan_error')}")
-    if "scan_result" in st.session_state:
-        counts, errors = st.session_state.pop("scan_result")
-        summary = ", ".join(f"{ui.SCANNERS.get(k, k)} {n}" for k, n in counts.items())
-        if errors:
-            kept = ", ".join(ui.SCANNERS.get(k, k) for k in errors)
-            st.warning(f"The scan is incomplete. Results: {summary}. Earlier findings were kept for {kept}.")
-            for name, err in errors.items():
-                st.error(f"{ui.SCANNERS.get(name, name)}: {err}")
-        else:
-            st.success(f"Scan finished. Results: {summary}.")
+
+def show_scan_result(findings: list[dict]):
+    """findings: what is stored now, so that these numbers match the rest of the page."""
+    show_scan_error()
+    if "scan_result" not in st.session_state:
+        return
+    succeeded, errors = st.session_state.pop("scan_result")
+    found = {name: [r for r in findings if r["source"] == name] for name in succeeded}
+    summary = ", ".join(f"{ui.SCANNERS.get(name, name)} {len(fixes.as_findings(rows))}" for name, rows in found.items())
+    if errors:
+        kept = ", ".join(ui.SCANNERS.get(k, k) for k in errors)
+        st.warning(f"The scan is incomplete. Findings: {summary}. Earlier findings were kept for {kept}.")
+        for name, err in errors.items():
+            st.error(f"{ui.SCANNERS.get(name, name)}: {err}")
+    else:
+        st.success(f"Scan finished. Findings: {summary}.")
 
 def explain_button(project: dict):
     if not st.button("Explain findings", icon=":material/lightbulb:"):
@@ -331,29 +341,74 @@ def show_explain_result():
     else:
         st.success(f"{ui.count(results['success'], 'finding')} explained.")
 
-def patch_action(finding: dict, project: dict):
-    """Let the agent draft a patch for the selected finding and keep the answer while it stays selected."""
+def patch_action(finding: dict, project: dict, name_file: bool):
+    """Let the agent draft a patch for the finding in one file. The answer stays there for this session."""
     patches = st.session_state.setdefault("patches", {})
-    if st.button("Draft a patch", icon=":material/build:"):
+    key = (project["id"], fixes.row_key(finding))
+    if st.button(f"Draft a patch for {finding['file']}" if name_file else "Draft a patch", icon=":material/build:"):
         from agent import run_agent_for_finding
         with st.spinner("Reading the code and drafting a patch"):
             try:
-                patches[finding["node_id"]] = run_agent_for_finding(
+                patches[key] = run_agent_for_finding(
                     finding["id"], finding["file"], project["id"], projects.root(project))["final_answer"]
             except Exception as e:
                 st.error(f"The patch agent failed: {e}")
-    if finding["node_id"] in patches:
-        st.text_area("Patch agent's answer", patches[finding["node_id"]], height=360)
+    if key in patches:
+        st.text_area("Patch agent's answer", patches[key], height=360)
 
 #Findings page
 
 MAX_ITEMS = 60
+SEVERITY_FILTERS = ["EXPLOITED"] + fixes.PRIORITY[:5]
 VIEWS = {"fixes": ":material/build: Fixes", "findings": ":material/hub: Findings", "table": ":material/table: Table"}
 
 def select(item_id: str):
-    # In the address too, so that a link to one item can be shared
     st.session_state["selected"] = item_id
-    st.query_params["item"] = item_id
+    st.session_state["picked"] = True
+    st.session_state.pop("undo", None)
+
+# The address follows what is shown, so that links, a reload and the Back button work
+
+def read_address():
+    """Take over the address when the page opens, and after Back or Forward."""
+    state = st.session_state
+    moved = state.pop("moved_to", None)
+    if moved is None and "address" in state:
+        return
+    address = dict(st.query_params) if moved is None else moved
+    if moved is not None:
+        for key in ("project_id", "selected", "selected_rows", "undo"):
+            state.pop(key, None)
+        state.update(project_chosen="project" in address, picked=False, view="fixes", search="", severities=[])
+    state["address"] = address
+    if "project" in address:
+        show_project(address["project"])
+    if "item" in address:
+        select(address["item"])
+    # A link opens the view its item belongs to
+    view = address.get("view") or ("findings" if address.get("item", "").startswith("finding:") else None)
+    if view in VIEWS:
+        state["view"] = view
+    if "search" in address:
+        state["search"] = address["search"]
+    if "severity" in address:
+        state["severities"] = [s for s in address["severity"].split(",") if s in SEVERITY_FILTERS]
+
+def write_address(project: dict | None):
+    state = st.session_state
+    address = {
+        "view": state["view"] if state.get("view", "fixes") != "fixes" else "",
+        "item": state["selected"] if state.get("picked") else "",
+        "search": state.get("search", ""),
+        "severity": ",".join(state.get("severities") or []),
+    }
+    address = {k: v for k, v in address.items() if v}
+    if project and (address or state.get("project_chosen")):
+        address["project"] = project["id"]
+    # Every write is a step for the Back button. Compared with our own copy, because Streamlit's is old after Back.
+    if address != state["address"]:
+        state["address"] = address
+        st.query_params.from_dict(address)
 
 def pick_in_graph(key: str):
     select(st.session_state[key].picked)
@@ -370,26 +425,42 @@ def keep_view():
     else:
         st.session_state["view"] = st.session_state.get("last_view", "fixes")
 
-def toolbar(dismissed: int, any_exploited: bool) -> tuple[str, str, list[str], bool]:
-    """Returns (view, search, severities, whether to show dismissed findings)."""
-    if "view" not in st.session_state:
-        # A shared link opens the view its item belongs to
-        shared = st.query_params.get("item", "")
-        st.session_state["view"] = "findings" if shared.startswith("finding:") else "fixes"
-        st.session_state["last_view"] = st.session_state["view"]
-        st.session_state["selected"] = shared
-    marks = {"SECRET": ":violet[◆]", "CRITICAL": ":red[●]", "HIGH": ":orange[●]",
-             "MEDIUM": ":yellow[●]", "LOW": ":green[●]", "UNKNOWN": ":gray[●]"}
+def is_in(item: dict, severity: str) -> bool:
+    return item["exploited"] if severity == "EXPLOITED" else item["severity"] == severity
+
+def clear_filters():
+    st.session_state.update(search="", severities=[])
+
+def toolbar(dismissed: list[dict], still_open: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Returns (items that match the filters, all items of this view)."""
+    state = st.session_state
+    # Streamlit forgets the value of a control whose labels change, unless it is set again
+    for key, default in (("view", "fixes"), ("search", ""), ("severities", [])):
+        state[key] = state.get(key) or default
+    state["last_view"] = state["view"]
+    group = fixes.as_fixes if state["view"] == "fixes" else fixes.as_findings
+    every = group(dismissed if dismissed and state.get("show_dismissed") else still_open)
+    found = [i for i in every if fixes.matches(i, state["search"])]
+
+    marks = {"SECRET": ":violet[◆]", "CRITICAL": ":red[●]", "HIGH": ":orange[●]", "MEDIUM": ":yellow[●]", "LOW": ":green[●]"}
+    def severity_label(severity: str) -> str:
+        name = "Exploited" if severity == "EXPLOITED" else f"{marks[severity]} {ui.SEVERITY_LABELS[severity]}"
+        return f"{name} {sum(is_in(i, severity) for i in found)}"
+
+    any_exploited = any(r["exploited"] for r in still_open + dismissed)
     with st.container(horizontal=True, vertical_alignment="center", key="toolbar"):
         st.segmented_control("View", list(VIEWS), key="view", format_func=VIEWS.get, on_change=keep_view,
                              label_visibility="collapsed")
-        search = st.text_input("Search", key="search", icon=":material/search:", width=300, label_visibility="collapsed",
-                               placeholder="CVE, file, package or CWE")
-        severities = st.pills("Severity", (["EXPLOITED"] if any_exploited else []) + fixes.PRIORITY[:5], key="severities", selection_mode="multi",
-                              format_func=lambda s: "Exploited" if s == "EXPLOITED" else f"{marks[s]} {ui.SEVERITY_LABELS[s]}", label_visibility="collapsed")
-        show_dismissed = dismissed and st.toggle(
-            f"Dismissed ({dismissed})", key="show_dismissed")
-    return st.session_state["view"], search, severities, bool(show_dismissed)
+        st.text_input("Search findings", key="search", icon=":material/search:", width=300, label_visibility="collapsed",
+                      placeholder="CVE, file, package or CWE")
+        st.pills("Severity", SEVERITY_FILTERS if any_exploited else SEVERITY_FILTERS[1:], key="severities",
+                 selection_mode="multi", format_func=severity_label, label_visibility="collapsed")
+        if state["search"] or state["severities"]:
+            st.button("Clear filters", icon=":material/close:", type="tertiary", on_click=clear_filters)
+        if dismissed:
+            st.toggle(f"Dismissed ({len(fixes.as_findings(dismissed))})", key="show_dismissed")
+    severities = state["severities"]
+    return [i for i in found if not severities or any(is_in(i, s) for s in severities)], every
 
 def resolve_selection(items: list[dict]) -> dict:
     """The selected item, or after a change of view the one that covers the same finding."""
@@ -421,25 +492,43 @@ def as_csv(items: list[dict]) -> bytes:
                 decision.get("status", "Open"), decision.get("reason")]))
     return out.getvalue().encode("utf-8-sig")
 
-def findings_table(items: list[dict]):
+def findings_table(items: list[dict], selected: str):
     rows = [(item, r) for item in items for r in item["rows"]]
     st.session_state["table_ids"] = [item["id"] for item, _ in rows]
+    def line_of(row: dict) -> str:
+        # Text, because a number column writes "None" for a package. Padded, so that it still sorts by number.
+        return f"{lines[0]:>6}" if (lines := fixes.lines_of(row)) else ""
     st.dataframe([{
+        "Open": "▶" if item["id"] == selected else "",
         "Severity": ui.SEVERITY_LABELS[item["severity"]] + (", exploited" if r["exploited"] else ""),
         "Finding": item["title"],
         "File": r["file"],
-        "Line": min((n for n in r["lines"] if n), default=None),
+        "Line": line_of(r),
         "Rule": r["id"],
         "Fixed in": r["fixed_version"] or "",
     } for item, r in rows], key="table", on_select=pick_in_table, selection_mode="single-row", hide_index=True,
         height=min(38 + 35 * len(rows), 640), column_config={
-            "Finding": st.column_config.TextColumn(width="medium"), "Line": st.column_config.NumberColumn(width=60)})
+            "Open": st.column_config.TextColumn(width=50, help="The row shown in the details"),
+            "Finding": st.column_config.TextColumn(width="medium"), "Line": st.column_config.TextColumn(width=60)})
     st.download_button("Download CSV", as_csv(items), "vulngraph-findings.csv", "text/csv", icon=":material/download:",
                        on_click="ignore")
 
-def code_for(item: dict, findings: list[dict], project: dict | None) -> str:
+def places_of(item: dict) -> list[tuple[dict, int | None]]:
+    """Every (row, line) of a finding. The line is None where the scanner names only the file."""
+    return [(r, line) for r in item["rows"] for line in fixes.lines_of(r) or [None]]
+
+def pick_place(item: dict) -> tuple[dict, int | None]:
+    """The place whose code and patch are shown. Offers a choice when a finding is in several."""
+    places = places_of(item)
+    if item["kind"] not in ("code", "finding") or len(places) == 1:
+        return places[0]
+    def name(i: int) -> str:
+        row, line = places[i]
+        return f"{row['file']}, line {line}" if line else row["file"]
+    return places[st.selectbox(f"Show one of {len(places)} places", range(len(places)), format_func=name, key=f"place_{item['id']}")]
+
+def code_for(item: dict, row: dict, line: int | None, findings: list[dict], project: dict | None) -> str:
     """The flagged code as HTML. Empty for secrets, and when the file can't be read."""
-    row = item["rows"][0]
     if item["severity"] == "SECRET":
         return ""
     hidden = fixes.hidden_lines(row["file"], findings)
@@ -450,21 +539,31 @@ def code_for(item: dict, findings: list[dict], project: dict | None) -> str:
         code = read_lines(resolve_project_file(row["file"], projects.root(project))) if project else sample_data.get_code(row["file"])
     except OSError:
         return ""
-    lines = [n for n in row["lines"] if n]
-    line = package_line(code, row["pkg_name"]) if row["pkg_name"] else min(lines, default=None)
+    if row["pkg_name"]:
+        line = package_line(code, row["pkg_name"])
     return ui.code_excerpt(row["file"], fixes.excerpt(code, line, hidden)) if line else ""
 
-def reopen(rows: list[dict], project: dict | None, is_last: bool):
-    if project:
-        with get_driver().session() as session:
-            triage.remove(session, rows, project["id"])
+def select_neighbour(neighbour: str | None):
+    """Go on with the item next to one that leaves the list."""
+    if neighbour:
+        select(neighbour)
     else:
-        for r in rows:
-            st.session_state["decisions"].pop(fixes.row_key(r), None)
-    if is_last:
         st.session_state["show_dismissed"] = False
 
-def dismiss(item: dict, project: dict | None):
+def reopen(item: dict, project: dict | None, neighbour: str | None):
+    if project:
+        with get_driver().session() as session:
+            triage.remove(session, item["rows"], project["id"])
+    else:
+        for r in item["rows"]:
+            st.session_state["decisions"].pop(fixes.row_key(r), None)
+    select_neighbour(neighbour)
+    browser.announce(f"Reopened: {item['title']}")
+
+def undo_dismiss(item: dict, project: dict | None):
+    reopen(item, project, item["id"])
+
+def dismiss(item: dict, project: dict | None, neighbour: str | None):
     status, reason = (st.session_state[f"{field}_{item['id']}"] for field in ("status", "reason"))
     if not reason.strip():
         st.session_state["reason_missing"] = True
@@ -475,10 +574,19 @@ def dismiss(item: dict, project: dict | None):
             triage.save(session, decided, project["id"])
     else:
         st.session_state["decisions"].update(decided)
+    select_neighbour(neighbour)
+    st.session_state["undo"] = item
+    browser.announce(f"Dismissed: {item['title']}")
 
-def triage_actions(item: dict, project: dict | None, is_last: bool):
+def undo_notice(project: dict | None):
+    if item := st.session_state.get("undo"):
+        with st.container(horizontal=True, vertical_alignment="center", key="undo_notice"):
+            ui.dismissed_notice(item)
+            st.button("Undo", icon=":material/undo:", on_click=undo_dismiss, args=(item, project))
+
+def triage_actions(item: dict, project: dict | None, neighbour: str | None):
     if item["rows"][0].get("decision"):
-        st.button("Reopen", icon=":material/undo:", on_click=reopen, args=(item["rows"], project, is_last))
+        st.button("Reopen", icon=":material/undo:", on_click=reopen, args=(item, project, neighbour))
         return
     with st.popover("Dismiss", icon=":material/do_not_disturb_on:"):
         # The keys tie what was typed to this item
@@ -487,31 +595,36 @@ def triage_actions(item: dict, project: dict | None, is_last: bool):
             st.text_area("Reason", height=80, placeholder="For whoever reads this next", key=f"reason_{item['id']}")
             st.caption("It opens again if a later scan finds it in more places, or CISA lists it as used in attacks."
                        + ("" if project else " In this demo, decisions last until you close the tab."))
-            st.form_submit_button("Dismiss", type="primary", on_click=dismiss, args=(item, project))
+            st.form_submit_button("Dismiss", type="primary", on_click=dismiss, args=(item, project, neighbour))
             if st.session_state.pop("reason_missing", False):
                 st.error("Write a reason first.")
 
 def render_detail(item: dict, items: list[dict], findings: list[dict], project: dict | None):
-    row = item["rows"][0]
+    position = items.index(item)
+    following = items[position + 1]["id"] if position + 1 < len(items) else None
+    neighbour = following or (items[position - 1]["id"] if position else None)
     with st.container(border=True, key="finding_detail"):
-        ui.item_detail(item, code_for(item, findings, project))
+        ui.back_to_list()
+        undo_notice(project)
+        ui.item_facts(item)
+        row, line = pick_place(item)
+        ui.item_body(item, row, code_for(item, row, line, findings, project))
         if item["kind"] in ("code", "finding"):
             if not row["explanation"]:
                 st.caption("No explanation yet. Use Explain findings to write one." if project
                            else "The demo has no explanation for this finding.")
             if project and item["severity"] != "SECRET":
-                patch_action(row, project)
+                patch_action(row, project, name_file=len(item["files"]) > 1)
             elif row.get("patch"):
                 ui.saved_patch(row["patch"])
         with st.container(horizontal=True):
-            triage_actions(item, project, is_last=len(items) == 1)
-            position = items.index(item) + 1
-            if position < len(items):
-                st.button("Next", icon=":material/arrow_downward:", on_click=select, args=(items[position]["id"],))
+            triage_actions(item, project, neighbour)
+            if following:
+                st.button("Next", icon=":material/arrow_downward:", on_click=select, args=(following,))
 
 def last_scan(scanners: list[dict]) -> str:
     finished = [s["finished_at"] for s in scanners if s["finished_at"]]
-    return f" Last scan: {ui.when(max(finished))}." if finished else ""
+    return f"Last scan: {ui.when(max(finished))}." if finished else ""
 
 def failed_scanners(scanners: list[dict]):
     for s in scanners:
@@ -546,8 +659,6 @@ def render_findings(live: bool):
                 no_scan_yet()
                 return
             show_project(project["id"])
-            # In the address too, so that a link to one item opens the right project
-            st.query_params["project"] = project["id"]
         project_id = project["id"] if project else projects.OWN_ID
         catalog = kev.load() if live else sample_data.get_kev()
         stats, findings = get_stats(project_id), kev.mark(get_findings(project_id), catalog)
@@ -568,10 +679,10 @@ def render_findings(live: bool):
     st.title(ui.headline(to_fix), anchor=False)
     if to_fix:
         found = len(fixes.as_findings(still_open))
-        st.html(f'<p class="vg-lede">These cover {ui.count(found, "scanner finding")} in {ui.count(stats["files"], "scanned file")}. '
-                f"Leaked secrets come first because anyone with the code can use them now, then CVEs known to be used in attacks. The rest follow the scanners' severity.{last_scan(scanners)}</p>")
-        if note := ui.exploited_note(still_open, catalog):
-            st.html(f'<p class="vg-lede">{note}</p>')
+        places = sum(len(places_of(i)) for i in fixes.as_findings(still_open))
+        ui.list_intro(f"{ui.count(found, 'scanner finding')} in {ui.count(places, 'place')}, "
+                      f"from {ui.count(stats['files'], 'scanned file')}. {last_scan(scanners)}",
+                      ui.exploited_note(still_open, catalog))
 
     if live:
         with st.container(horizontal=True, vertical_alignment="center"):
@@ -589,7 +700,7 @@ def render_findings(live: bool):
                 st.caption("Ollama is not running, so findings can't be explained. Start it with `ollama serve`.")
         if scan_again:
             scan(project)
-        show_scan_result()
+        show_scan_result(findings)
         show_explain_result()
     failed_scanners(scanners)
     if catalog["failed"]:
@@ -600,15 +711,14 @@ def render_findings(live: bool):
         st.info("The last scan found nothing in these files.")
         return
 
-    view, search, severities, show_dismissed = toolbar(
-        len(fixes.as_findings(dismissed)), any(r["exploited"] for r in findings))
-    rows = dismissed if show_dismissed else still_open
-    every = fixes.as_fixes(rows) if view == "fixes" else fixes.as_findings(rows)
-    items = [i for i in every if fixes.matches(i, search) and (
-        not severities or i["severity"] in severities or ("EXPLOITED" in severities and i["exploited"]))]
+    items, every = toolbar(dismissed, still_open)
+    view = st.session_state["view"]
     if not items:
+        undo_notice(project)
         st.info("Nothing matches the search and severity filter." if every else
                 "Everything is dismissed. Turn on Dismissed to see it.")
+        browser.announce("Nothing matches")
+        write_address(project)
         return
     if view != "table" and len(items) > MAX_ITEMS and not st.toggle(f"Show all {len(items)}, not only the {MAX_ITEMS} most urgent"):
         items = items[:MAX_ITEMS]
@@ -616,12 +726,16 @@ def render_findings(live: bool):
         items = by_file(items)
 
     item = resolve_selection(items)
+    write_address(project)
+    shown = f"Showing {len(items)} of {len(every)}" if len(items) < len(every) else ""
+    if shown and "announce" not in st.session_state:
+        browser.announce(shown)
     list_col, detail_col = st.columns([10, 7], gap="medium")
-    with list_col:
-        if len(items) < len(every):
-            st.caption(f"Showing {len(items)} of {len(every)}")
+    with list_col, st.container(key="finding_list"):
+        if shown:
+            st.caption(shown)
         if view == "table":
-            findings_table(items)
+            findings_table(items, item["id"])
         else:
             attack_graph(items, item["id"], key=f"graph_{view}", on_pick=lambda: pick_in_graph(f"graph_{view}"),
                          by_urgency=view == "fixes")
@@ -631,6 +745,7 @@ def render_findings(live: bool):
 def findings_page():
     # Someone who came here directly and then picks Start in the menu wants to see it
     st.session_state["seen_start"] = True
+    read_address()
     render_findings(is_neo4j_available())
 
 #Start page
@@ -689,7 +804,7 @@ def scan_form(needs: list[tuple[bool, str, str]], offer_own: bool):
             f"up to {MAX_CLONE_MB} MB. The results stay in your own database.</p>")
     if chosen:
         scan(chosen)
-    show_scan_result()
+    show_scan_error()
 
 def remove_project(project: dict):
     try:
@@ -706,7 +821,7 @@ def project_list(scanned: list[dict]):
         with st.container(border=True, horizontal=True, vertical_alignment="center", key=f"project_{project['id']}"):
             ui.project_entry(project)
             if st.button("Open", key=f"open_{project['id']}"):
-                show_project(project["id"])
+                choose_project(project["id"])
                 open_findings()
             if project["id"] != projects.OWN_ID:
                 with st.popover("Remove"):
@@ -767,6 +882,12 @@ def main():
     PAGES["findings"] = st.Page(findings_page, title="Findings", icon=":material/hub:", url_path="findings")
     PAGES["quality"] = st.Page("app_pages/dashboard.py", title="Explanation quality", icon=":material/fact_check:",
                                url_path="dashboard")
-    st.navigation(list(PAGES.values()), position="top").run()
+    page = st.navigation(list(PAGES.values()), position="top")
+    if page != PAGES["findings"]:
+        # Findings reads the address again when it opens
+        for key in ("address", "moved_to"):
+            st.session_state.pop(key, None)
+    page.run()
+    browser.connect()
 
 main()

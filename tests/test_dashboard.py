@@ -10,12 +10,14 @@ from streamlit.testing.v1 import AppTest
 APP = Path(__file__).parent.parent / "app"
 sys.path.insert(0, str(APP))
 
+import browser
 import fixes
 import graph_view
 import projects
 import same_machine
 import sample_data
 import triage
+import ui
 
 
 @pytest.fixture
@@ -23,6 +25,7 @@ def stubbed(monkeypatch):
     monkeypatch.setattr(sample_data, "DEMO_MODE", True)
     # AppTest can't mount custom components
     monkeypatch.setattr(graph_view, "_component", lambda **kwargs: None)
+    monkeypatch.setattr(browser, "_component", lambda **kwargs: None)
     # AppTest can't rerun a page with a single-choice segmented control. The app reads its value from the session.
     monkeypatch.setattr(st, "segmented_control", lambda *args, **kwargs: None)
 
@@ -172,6 +175,73 @@ def test_dismissing_and_reopening(demo):
     assert "Only used in the build" in html_of(demo)
     next(b for b in demo.button if b.label == "Reopen").click().run()
     assert not demo.exception and demo.title[0].value.startswith("10 ")
+
+def dismiss(app, reason="Only used in the build"):
+    app.text_area[0].input(reason)
+    next(b for b in app.button if b.label == "Dismiss").click().run()
+    assert not app.exception
+
+def test_dismissing_goes_on_with_the_next_item_and_can_be_undone(demo):
+    items = [i["id"] for i in fixes.as_fixes(sample_data.get_findings())]
+    show(demo, selected=items[4])
+    dismiss(demo)
+    assert demo.session_state["selected"] == items[5] and "Dismissed “" in html_of(demo)
+    next(b for b in demo.button if b.label == "Undo").click().run()
+    assert not demo.exception and demo.session_state["selected"] == items[4]
+    assert demo.title[0].value.startswith("10 ") and "Undo" not in [b.label for b in demo.button]
+
+def test_dismissing_the_only_match_offers_undo(demo):
+    show(demo, search="B602")
+    dismiss(demo)
+    assert "Nothing matches" in demo.info[0].value
+    next(b for b in demo.button if b.label == "Undo").click().run()
+    assert not demo.exception and "Command run through a shell" in html_of(demo)
+
+def test_filters_show_counts_and_can_be_cleared(demo):
+    assert "Clear filters" not in [b.label for b in demo.button]
+    show(demo, search="requirements.txt", severities=["MEDIUM"])
+    assert [o.content.split()[-1] for o in demo.button_group[0].proto.options] == ["0", "1", "1", "1", "0"]
+    next(b for b in demo.button if b.label == "Clear filters").click().run()
+    assert not demo.exception and demo.session_state["search"] == "" and not demo.session_state["severities"]
+
+def test_address_keeps_view_item_and_filters(stubbed):
+    app = AppTest.from_file(str(APP / "main.py"), default_timeout=30)
+    address = {"view": "table", "item": "finding:bandit:B602", "search": "reports", "severity": "HIGH"}
+    for key, value in address.items():
+        app.query_params[key] = value
+    open_findings(app)
+    assert not app.exception and "Command run through a shell" in html_of(app)
+    assert app.text_input[0].value == "reports" and app.session_state["severities"] == ["HIGH"]
+    # Nothing changed, so there is no extra step for the Back button
+    assert app.session_state["address"] == address
+
+def test_a_made_up_address_is_ignored(stubbed):
+    app = AppTest.from_file(str(APP / "main.py"), default_timeout=30)
+    for key, value in {"view": "x", "item": "nothing", "severity": "NOPE,HIGH"}.items():
+        app.query_params[key] = value
+    open_findings(app)
+    assert not app.exception and app.session_state["severities"] == ["HIGH"]
+
+def test_back_button_restores_what_was_shown(demo):
+    show(demo, selected="code:bandit:B404", picked=True, search="import")
+    show(demo, moved_to={"item": "code:bandit:B602"})
+    assert demo.session_state["selected"] == "code:bandit:B602" and demo.session_state["search"] == ""
+    show(demo, moved_to={})
+    assert demo.session_state["selected"] == "secret:shop/config.py"
+
+def test_every_place_can_be_shown(demo, monkeypatch):
+    rows = [dict(f, lines=[1, 6]) if f["id"] == "B602" else f for f in sample_data.get_findings()]
+    monkeypatch.setattr(sample_data, "get_findings", lambda *_, **__: rows)
+    show(demo, selected="code:bandit:B602")
+    assert demo.selectbox[0].options == ["shop/reports.py, line 1", "shop/reports.py, line 6"]
+    assert "<span class=on><b>1</b>" in html_of(demo)
+    show(demo, **{"place_code:bandit:B602": 1})
+    assert "<span class=on><b>6</b>" in html_of(demo)
+
+def test_long_place_lists_are_complete():
+    rows = [{"file": f"f{i}.py", "lines": list(range(1, 10))} for i in range(8)]
+    text = ui._places(rows)
+    assert all(f"f{i}.py" in text for i in range(8)) and "3 more files" in text and "3 more lines" in text
 
 def test_saved_patch_is_shown_with_its_source(demo):
     finding = sample_data.get_patches()[0]

@@ -81,3 +81,8 @@ def test_trivy_keeps_versions_and_tells_secrets_apart():
         "Vulnerabilities": [{"VulnerabilityID": "GHSA-1", "PkgName": "lib", "InstalledVersion": "1.0", "FixedVersion": "1.1"}]}])
     assert [(f.finding_id, f.is_secret, f.line_number, f.installed_version) for f in found] == [
         ("GHSA-1", False, None, "1.0"), ("github-pat", True, 4, None)]
+
+def test_excerpt_says_when_a_line_is_cut():
+    line = "x" * (fixes.MAX_LINE + 1)
+    assert fixes.excerpt([line, "y"], 1, set())[0][1].endswith("x …")
+    assert fixes.excerpt([line, "y"], 1, {1})[0][1] == "(hidden, contains a secret)"
