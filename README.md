@@ -175,7 +175,9 @@ python app/agent.py --finding B404
 
 ### Work through the findings
 
-The dashboard opens on **Fixes**: one entry per piece of work instead of one per scanner alert, so all CVEs of a package are one upgrade. Leaked secrets come first, then CVEs on [CISA's list of known exploited vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), then the scanners' severity. **Findings** and **Table** show every alert, and the table exports to CSV.
+On a new installation the dashboard opens on **Start**, which shows what a scan still needs and runs the first one. Once there are results it opens on **Findings**.
+
+The list shows **Fixes** first: one entry per piece of work instead of one per scanner alert, so all CVEs of a package are one upgrade. Leaked secrets come first, then CVEs on [CISA's list of known exploited vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), then the scanners' severity. **Findings** and **Table** show every alert, and the table exports to CSV.
 
 Use **Dismiss** for an accepted risk or a false positive. The reason is stored in Neo4j and survives a rescan. The finding opens again if a later scan sees it in another file or on more lines, or if CISA adds the CVE to its list.
 
@@ -319,7 +321,7 @@ Model comparison results:
 ```
 VulnGraph/
 ├── app/
-│   ├── main.py          # Streamlit dashboard: findings page and navigation
+│   ├── main.py          # Streamlit dashboard: start and findings pages, navigation
 │   ├── api.py           # FastAPI backend
 │   ├── scanner.py       # Gitleaks + Trivy + Bandit pipeline
 │   ├── llm.py           # LLM explanation generation

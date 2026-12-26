@@ -36,6 +36,10 @@ def test_one_upgrade_covers_all_cves_of_a_package():
     assert [(i["title"], i["findings"], i["severity"]) for i in items] == [("Upgrade lib to 1.2", 3, "CRITICAL")]
     assert fixes.as_fixes([cve("CVE-3", "")])[0]["title"] == "lib has no fixed release yet"
 
+def test_same_upgrade_in_two_files_can_be_told_apart():
+    items = fixes.as_fixes([cve("CVE-1", "1.1"), {**cve("CVE-1", "1.1"), "file": "app/requirements.txt"}])
+    assert {i["title"] for i in items} == {"Upgrade lib to 1.1 in requirements.txt", "Upgrade lib to 1.1 in app/requirements.txt"}
+
 def test_secrets_come_first_and_absorb_the_same_hardcoded_password():
     items = fixes.as_fixes([
         row("B602", severity="CRITICAL", lines=[9]), row("B105", lines=[3]), row("B105", "b.py", lines=[3]),

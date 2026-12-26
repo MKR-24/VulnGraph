@@ -153,6 +153,8 @@ def as_fixes(rows: list[dict]) -> list[dict]:
         installed = next((r["installed_version"] for r in found if r.get("installed_version")), None)
         target = upgrade_target(found)
         title = f"Upgrade {package} to {target}" if target else f"{package} has no fixed release yet"
+        if sum(name == package for _, name in packages) > 1:
+            title += f" in {file}"
         items.append(_item(f"package:{file}:{package}", "package", title, found,
                            package=package, installed=installed, target=target))
     for (source, finding_id), found in code.items():
