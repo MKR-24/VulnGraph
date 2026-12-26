@@ -135,16 +135,18 @@ uvicorn api:app --reload --port 8000
 
 ## Scanning
 
-### Scan your own codebase
+### Scan a project
 
-Click **Run full scan** in the dashboard, or:
+On **Start**, enter the full path of a folder on your computer or a link to a public GitHub repository, and click **Scan**. Every project keeps its own findings, explanations and dismissals, and **Findings** has a menu to change between them. **Scan again** repeats a scan. For a repository it downloads the current version first.
 
-```bash
-cd app
-python scanner.py
-```
+- A folder is only read. A repository is downloaded without its history to `data/repos`, up to 200 MB and 2 minutes.
+- Only a browser on the computer that runs VulnGraph can add projects or see them. Other devices in your network see at most the results for VulnGraph's own code.
+- Bandit and Trivy settings in the scanned project (`.bandit`, `trivy.yaml`, `.trivyignore`) are ignored, because downloaded code could use them to hide findings. Use **Dismiss** instead. Comments such as `# nosec` and a `.gitleaksignore` file still work.
+- `node_modules`, `.venv`, `venv`, `.git` and `__pycache__` are skipped.
 
-### Scan an external repo (local)
+The API, the MCP server and the commands below cover VulnGraph's own code only.
+
+### Scan from Python, without storing the results
 
 ```python
 from scanner import scan_all
@@ -175,7 +177,7 @@ python app/agent.py --finding B404
 
 ### Work through the findings
 
-On a new installation the dashboard opens on **Start**, which shows what a scan still needs and runs the first one. Once there are results it opens on **Findings**.
+On a new installation the dashboard opens on **Start**, which shows what a scan still needs. Once there are results it opens on **Findings**, with the project that was scanned last.
 
 The list shows **Fixes** first: one entry per piece of work instead of one per scanner alert, so all CVEs of a package are one upgrade. Leaked secrets come first, then CVEs on [CISA's list of known exploited vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), then the scanners' severity. **Findings** and **Table** show every alert, and the table exports to CSV.
 
@@ -331,6 +333,8 @@ VulnGraph/
 │   ├── agent.py         # Deterministic agentic pipeline
 │   ├── tools.py         # Agent tool implementations
 │   ├── mcp_server.py    # MCP server
+│   ├── projects.py      # Folders and repositories that were scanned, kept apart
+│   ├── same_machine.py  # Tells a local browser from another device
 │   ├── fixes.py         # Groups findings into fixes, most urgent first
 │   ├── kev.py           # CISA's list of known exploited vulnerabilities
 │   ├── triage.py        # Dismissed findings and their reasons

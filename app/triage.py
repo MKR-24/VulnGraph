@@ -8,6 +8,7 @@ of the same file, is open again. So is a CVE that CISA has since listed as used 
 from datetime import datetime, timezone
 
 from fixes import row_key
+from projects import OWN_ID, adopt_old_nodes
 
 STATUSES = ["Accepted risk", "False positive"]
 
@@ -36,16 +37,18 @@ def split(rows: list[dict], decisions: dict[str, dict]) -> tuple[list[dict], lis
 
 # Storage in Neo4j. The nodes have no links, so the graph views and counts never include them.
 
-def load(session) -> dict[str, dict]:
+def load(session, project: str) -> dict[str, dict]:
     return {r["key"]: {k: r[k] for k in ("status", "reason", "at", "hits", "exploited")} for r in session.run(
-        "MATCH (d:Decision) RETURN d.key AS key, d.status AS status, d.reason AS reason, d.at AS at, "
-        "d.hits AS hits, d.exploited AS exploited")}
+        "MATCH (d:Decision) WHERE coalesce(d.project, $own) = $project RETURN d.key AS key, d.status AS status, d.reason AS reason, d.at AS at, "
+        "d.hits AS hits, d.exploited AS exploited", project=project, own=OWN_ID)}
 
 
-def save(session, decisions: dict[str, dict]):
-    session.run("UNWIND $rows AS row MERGE (d:Decision {key: row.key}) SET d += row",
+def save(session, decisions: dict[str, dict], project: str):
+    adopt_old_nodes(session)
+    session.run("UNWIND $rows AS row MERGE (d:Decision {key: row.key, project: $project}) SET d += row", project=project,
                 rows=[{"key": k, **d} for k, d in decisions.items()]).consume()
 
 
-def remove(session, rows: list[dict]):
-    session.run("MATCH (d:Decision) WHERE d.key IN $keys DELETE d", keys=[row_key(r) for r in rows]).consume()
+def remove(session, rows: list[dict], project: str):
+    session.run("MATCH (d:Decision) WHERE d.key IN $keys AND coalesce(d.project, $own) = $project DELETE d",
+                project=project, own=OWN_ID, keys=[row_key(r) for r in rows]).consume()

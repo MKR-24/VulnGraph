@@ -40,6 +40,8 @@ _CSS = """
 .vg-needs .ok i { color: #58b6a6; }
 .vg-needs .missing i { color: #f0d06a; }
 .vg-lede { max-width: 125ch; color: #a3bac1; margin: 0; }
+.vg-project { overflow-wrap: anywhere; color: #a3bac1; }
+.vg-project b { color: #e6f0f1; }
 .vg-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0; color: #a3bac1; }
 .vg-notice b { padding: 2px 10px; border-radius: 4px; background: #e6f0f1; color: #10262e; font-weight: 600; }
 
@@ -179,6 +181,22 @@ def checklist(title: str, entries: list[tuple[bool, str, str]], optional: str = 
         f'{"✓" if ok else "–" if name == optional else "!"}</i><b>{esc(name)}</b>{"&nbsp;(optional)" if name == optional else ""}'
         f"<span>{'Ready' if ok else hint}</span></li>" for ok, name, hint in entries)
     st.html(f'<div class="vg-needs"><h2>{esc(title)}</h2><ul>{rows}</ul></div>')
+
+
+def _source(project: dict) -> str:
+    if project["url"]:
+        return f'<a href="{esc(project["url"])}" target="_blank" rel="noopener">{esc(project["url"].removeprefix("https://"))}</a>'
+    return f"<code>{esc(project['path'])}</code>"
+
+
+def project_source(project: dict, with_name: bool):
+    name = f"<b>{esc(project['name'])}</b> " if with_name else ""
+    st.html(f'<p class="vg-lede vg-project">{name}{_source(project)}</p>')
+
+
+def project_entry(project: dict):
+    scanned = f"Scanned {when(project['scanned_at'])}" if project["scanned_at"] else "Scanned"
+    st.html(f'<div class="vg-project"><b>{esc(project["name"])}</b><br>{_source(project)}<br><small>{scanned}</small></div>')
 
 
 def severity_mark(severity: str) -> str:

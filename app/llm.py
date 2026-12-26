@@ -19,6 +19,8 @@ from dotenv import load_dotenv
 from neo4j import GraphDatabase
 import re
 
+from projects import OWN_ID
+
 load_dotenv()
 
 #Configurations
@@ -193,31 +195,31 @@ def check_ollama_health() -> bool:
 def get_driver():
     return GraphDatabase.driver(NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASSWORD))
 
-def get_unexplained_vulnerabilities() -> list[dict]:
+def get_unexplained_vulnerabilities(project: str = OWN_ID) -> list[dict]:
     """Fetch Vulnerability nodes that don't yet have an explanation."""
     with get_driver().session() as session:
         result = session.run("""
             MATCH (v:Vulnerability)
-            WHERE v.explanation IS NULL
+            WHERE v.explanation IS NULL AND coalesce(v.project, $own) = $project
             RETURN elementId(v) AS eid,
                 v.id AS id,
                 v.severity AS severity,
                 v.source AS source,
                 coalesce(v.text, v.title, '') AS text
-        """)
+        """, project=project, own=OWN_ID)
         return [dict(r) for r in result]
 
-def get_unexplained_secrets() -> list[dict]:
+def get_unexplained_secrets(project: str = OWN_ID) -> list[dict]:
     """Fetch Secret nodes that don't yet have an explanation."""
     with get_driver().session() as session:
         result = session.run("""
             MATCH (s:Secret)
-            WHERE s.explanation IS NULL
+            WHERE s.explanation IS NULL AND coalesce(s.project, $own) = $project
             RETURN elementId(s) AS eid,
                 s.rule AS rule,
                 coalesce(s.line, 0) AS line,
                 s.source AS source
-        """)
+        """, project=project, own=OWN_ID)
         return [dict(r) for r in result]
 
 def _to_str(val) -> str:
@@ -321,6 +323,7 @@ def explain_single_node(node:dict,node_type:str)-> dict | None:
 def explain_all_findings(
         progress_callback =None,
         skip_secrets: bool = False,
+        project: str = OWN_ID,
 ) -> dict:
     """
     Batch explain all unexplained findings.
@@ -328,6 +331,7 @@ def explain_all_findings(
     Args:
         progress_callback: optional callable(current, total, message) for Streamlit progress bars
         skip_secrets: set True to only process vulnerabilities
+        project: id of the scanned project, VulnGraph itself by default
 
     Returns:
         {"success": int, "failed": int, "skipped": int}
@@ -336,8 +340,8 @@ def explain_all_findings(
     if not check_ollama_health():
         return {"success": 0, "failed": 0, "skipped": 0, "error": f"Ollama not healthy at {OLLAMA_URL}"}
     
-    vulns = get_unexplained_vulnerabilities()
-    secrets = [] if skip_secrets else get_unexplained_secrets()
+    vulns = get_unexplained_vulnerabilities(project)
+    secrets = [] if skip_secrets else get_unexplained_secrets(project)
 
     all_nodes = [(n,"Vulnerability") for n in vulns] + [(s,"Secret") for s in secrets]
     total = len(all_nodes)

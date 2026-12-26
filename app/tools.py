@@ -20,6 +20,7 @@ from typing import Optional
 from dataclasses import dataclass,field
 from dotenv import load_dotenv
 from neo4j import GraphDatabase
+from projects import OWN_ID
 
 load_dotenv()
 
@@ -120,9 +121,9 @@ def package_line(lines: list[str], pkg_name: str) -> Optional[int]:
     pattern = re.compile(rf"(?<![\w.-]){re.escape(pkg_name)}(?![\w-])", re.IGNORECASE)
     return next((i for i, line in enumerate(lines, start=1) if pattern.search(line)), None)
 
-def find_package_line(file_path: str, pkg_name: str) -> Optional[int]:
+def find_package_line(file_path: str, pkg_name: str, target_dir: Optional[str] = None) -> Optional[int]:
     try:
-        return package_line(read_lines(resolve_project_file(file_path, BASE_DIR)), pkg_name)
+        return package_line(read_lines(resolve_project_file(file_path, Path(target_dir or BASE_DIR))), pkg_name)
     except OSError:
         return None
 
@@ -175,13 +176,14 @@ def get_file_context(
                 metadata={"file_path":file_path, "line_number":line_number}
         )
     
-def query_attack_graph(finding_id:str)-> ToolResult:
+def query_attack_graph(finding_id:str, project:str=OWN_ID)-> ToolResult:
     """
     Query Neo4j for a finding's details, connected files, and attack path context.
     Gives the agent graph-level context — not just the finding in isolation.
 
     Args:
         finding_id: vulnerability/rule ID e.g. "B404", "CVE-2025-1234"
+        project:    id of the scanned project, VulnGraph itself by default
 
     Returns:
         ToolResult with finding details, connected files, and severity
@@ -193,6 +195,7 @@ def query_attack_graph(finding_id:str)-> ToolResult:
                         MATCH (f:File)-[r]->(n)
                         WHERE (n:Vulnerability OR n:Secret)
                         AND (n.id =$fid OR n.rule=$fid)
+                        AND coalesce(n.project, $own) = $project
                         RETURN f.path AS file_path,
                                 type(r) AS relationship,
                                 labels(n)[0] AS node_type,
@@ -205,7 +208,7 @@ def query_attack_graph(finding_id:str)-> ToolResult:
                                 n.cwe AS cwe,
                                 n.pkg_name AS pkg_name,
                                 [l IN coalesce(r.lines, []) WHERE l > 0] AS lines
-                            """, fid=finding_id)
+                            """, fid=finding_id, project=project, own=OWN_ID)
             rows=[dict(r) for r in res]
             driver.close()
         
@@ -371,7 +374,7 @@ def generate_patch(
             }
         )
 
-def get_finding_explanation(finding_id: str) -> ToolResult:
+def get_finding_explanation(finding_id: str, project: str = OWN_ID) -> ToolResult:
     """
     Fetch the existing LLM-generated explanation for a finding from Neo4j.
     Use this to check if a finding already has an explanation before generating
@@ -379,6 +382,7 @@ def get_finding_explanation(finding_id: str) -> ToolResult:
 
     Args:
         finding_id: vulnerability/rule ID e.g. "B404", "CVE-2024-1234"
+        project:    id of the scanned project, VulnGraph itself by default
 
     Returns:
         ToolResult with explanation, why_dangerous, fix, and cwe fields
@@ -391,6 +395,7 @@ def get_finding_explanation(finding_id: str) -> ToolResult:
                 WHERE (n:Vulnerability OR n:Secret)
                 AND (n.id = $fid OR n.rule = $fid)
                 AND n.explanation IS NOT NULL
+                AND coalesce(n.project, $own) = $project
                 RETURN  n.explanation    AS explanation,
                         n.why_dangerous  AS why_dangerous,
                         n.fix            AS fix,
@@ -398,7 +403,7 @@ def get_finding_explanation(finding_id: str) -> ToolResult:
                         n.llm_model      AS llm_model,
                         n.llm_version    AS prompt_version
                 LIMIT 1
-            """, fid=finding_id).single()
+            """, fid=finding_id, project=project, own=OWN_ID).single()
         driver.close()
 
         if not result:

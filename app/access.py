@@ -19,6 +19,8 @@ from dotenv import load_dotenv
 from fastapi import HTTPException, Request, Security
 from fastapi.security import APIKeyHeader
 
+from same_machine import is_same_machine
+
 load_dotenv()
 
 API_KEY = os.getenv("VULNGRAPH_API_KEY", "").strip()
@@ -28,30 +30,11 @@ ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in os.getenv(
 ).split(",") if o.strip()]
 SCANS_PER_HOUR = int(os.getenv("VULNGRAPH_SCANS_PER_HOUR", "6"))
 
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-PROXY_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded", "via")
-
 _key_header = APIKeyHeader(name="X-API-Key", auto_error=False, description="Needed for live data and actions")
 
-def _hostname(netloc: str) -> Optional[str]:
-    try:
-        return urlsplit(f"//{netloc}").hostname
-    except ValueError:
-        return None
-
 def is_local(request: Request) -> bool:
-    """
-    True only for a direct request from this machine. A hosting platform's proxy may also
-    connect from 127.0.0.1, and a website open in a local browser can send requests here,
-    so the Host, proxy and Origin headers have to agree.
-    """
-    if os.getenv("RENDER") or os.getenv("SPACE_ID"):
-        return False
-    if not request.client or request.client.host not in LOCAL_HOSTS:
-        return False
-    if any(h in request.headers for h in PROXY_HEADERS):
-        return False
-    if _hostname(request.headers.get("host", "")) not in LOCAL_HOSTS:
+    """True only for a direct request from this machine, and not one sent by some other website."""
+    if not request.client or not is_same_machine(request.client.host, request.headers):
         return False
     origin = request.headers.get("origin")
     return origin is None or urlsplit(origin).netloc == request.headers["host"] or origin in ALLOWED_ORIGINS

@@ -24,6 +24,7 @@ from tools import(
     find_package_line,
     ToolResult
 )
+from projects import OWN_ID
 
 load_dotenv()
 
@@ -100,8 +101,11 @@ class Agent:
     - steps: count of reasoning steps taken
     - observations: list of tool results for final summary
     """
-    def __init__(self,verbose:bool=True):
+    def __init__(self,verbose:bool=True,project:str=OWN_ID,root:Optional[Path]=None):
+        """project and root: id and folder of the scanned project, VulnGraph itself by default"""
         self.verbose=verbose
+        self.project=project
+        self.root=Path(root or BASE_DIR)
         self.observations=[]
         self.tools_called=[]
 
@@ -120,10 +124,10 @@ class Agent:
             if loc["lines"]:
                 line = loc["lines"][0]
             elif loc.get("pkg_name"):
-                line = find_package_line(loc["file_path"], loc["pkg_name"])
+                line = find_package_line(loc["file_path"], loc["pkg_name"], str(self.root))
             else:
                 line = None
-            if line and (BASE_DIR / loc["file_path"]).exists():
+            if line and (self.root / loc["file_path"]).exists():
                 return loc["file_path"], line
         return None, None
 
@@ -135,7 +139,7 @@ class Agent:
 
         # Step 1 — Query attack graph
         self._log("[Step 1/5] Querying attack graph...")
-        graph_result = execute_tool("query_attack_graph", {"finding_id": finding_id})
+        graph_result = execute_tool("query_attack_graph", {"finding_id": finding_id, "project": self.project})
         self._log(f"Status: {graph_result.status}")
         self.observations.append({
             "step": 1,
@@ -163,7 +167,7 @@ class Agent:
         })
         # Step 3 — Get existing explanation
         self._log("[Step 3/5] Fetching existing explanation...")
-        explanation_result = execute_tool("get_finding_explanation", {"finding_id": finding_id})
+        explanation_result = execute_tool("get_finding_explanation", {"finding_id": finding_id, "project": self.project})
         self._log(f"Status: {explanation_result.status}")
         self.observations.append({
             "step": 3,
@@ -179,7 +183,8 @@ class Agent:
             self._log(f"[Step 4/5] Getting file context for {actual_file}:{line_number}...")
             file_result = execute_tool("get_file_context", {
                 "file_path": actual_file,
-                "line_number": line_number
+                "line_number": line_number,
+                "target_dir": str(self.root)
             })
             self._log(f"Status: {file_result.status}")
             self.observations.append({
@@ -239,11 +244,11 @@ class Agent:
             "timestamp": datetime.now().isoformat()
         }
     
-def run_agent_for_finding(finding_id:str, file_path:Optional[str]=None)->dict:
+def run_agent_for_finding(finding_id:str, file_path:Optional[str]=None, project:str=OWN_ID, root:Optional[Path]=None)->dict:
     """
-    For calling agent using FASTAPI
+    For calling the agent from FastAPI, which only covers VulnGraph itself, and the dashboard
     """
-    agent=Agent(verbose=False)
+    agent=Agent(verbose=False,project=project,root=root)
     return agent.run(finding_id,file_path)
 
 if __name__ == "__main__":
